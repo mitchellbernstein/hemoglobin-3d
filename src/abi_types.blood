@@ -1,0 +1,184 @@
+/// Single-source-of-truth GPU & FFI ABI types shared across Blood, C11, Swift, Metal, and WGSL.
+///
+/// Every struct is `@repr(C)` and packed strictly in 16-byte-aligned blocks using `simd<f32, 4>`
+/// and 32-bit integer scalars so Blood, C, Swift, Metal, and WebGPU/WGSL agree on every byte
+/// offset and array stride with zero hidden padding.
+namespace crimson
+
+/// Vertex layout stored in the unified engine vertex buffer (48 bytes).
+/// - `pos_u`: (x, y, z, u)
+/// - `norm_v`: (nx, ny, nz, v)
+/// - `color`: (r, g, b, a) linear RGB + alpha/material hint
+@repr(C)
+@derive(abi.C, abi.Metal, abi.Wgsl, Copy)
+pub struct Vertex3D {
+    pub pos_u: simd<f32, 4>
+    pub norm_v: simd<f32, 4>
+    pub color: simd<f32, 4>
+}
+
+/// Per-object instance data for terrain, hills, and stylized glowing characters (112 bytes).
+/// - `model_col0..3`: column-major 4x4 world matrix
+/// - `albedo_roughness`: (r, g, b, roughness)
+/// - `emissive_metallic`: (er * intensity, eg * intensity, eb * intensity, metallic)
+/// - `params`: (glow_radius, fresnel_power, squash_y, entity_id_f)
+@repr(C)
+@derive(abi.C, abi.Metal, abi.Wgsl, Copy)
+pub struct MeshInstance {
+    pub model_col0: simd<f32, 4>
+    pub model_col1: simd<f32, 4>
+    pub model_col2: simd<f32, 4>
+    pub model_col3: simd<f32, 4>
+    pub albedo_roughness: simd<f32, 4>
+    pub emissive_metallic: simd<f32, 4>
+    pub params: simd<f32, 4>
+}
+
+/// Per-blade grass or wildflower instance data (32 bytes).
+/// - `pos_scale`: (world_x, world_y, world_z, height_scale)
+/// - `dir_phase_kind`: (lean_x, lean_z, wind_phase, kind) where:
+///   kind 0.0 = grass blade, 1.0 = white wildflower daisy, 2.0 = warm yellow-white flower
+@repr(C)
+@derive(abi.C, abi.Metal, abi.Wgsl, Copy)
+pub struct GrassInstance {
+    pub pos_scale: simd<f32, 4>
+    pub dir_phase_kind: simd<f32, 4>
+}
+
+/// Dynamic point light radiating from glowing characters onto the meadow (32 bytes).
+/// - `pos_radius`: (x, y, z, radius)
+/// - `color_intensity`: (r, g, b, intensity)
+@repr(C)
+@derive(abi.C, abi.Metal, abi.Wgsl, Copy)
+pub struct PointLight {
+    pub pos_radius: simd<f32, 4>
+    pub color_intensity: simd<f32, 4>
+}
+
+/// Global per-frame uniform buffer (256 bytes, 16-byte aligned).
+@repr(C)
+@derive(abi.C, abi.Metal, abi.Wgsl, Copy)
+pub struct FrameUniforms {
+    pub vp_col0: simd<f32, 4>
+    pub vp_col1: simd<f32, 4>
+    pub vp_col2: simd<f32, 4>
+    pub vp_col3: simd<f32, 4>
+    pub inv_vp_col0: simd<f32, 4>
+    pub inv_vp_col1: simd<f32, 4>
+    pub inv_vp_col2: simd<f32, 4>
+    pub inv_vp_col3: simd<f32, 4>
+    pub camera_pos_time: simd<f32, 4>
+    pub sun_dir_intensity: simd<f32, 4>
+    pub sky_zenith_fog: simd<f32, 4>
+    pub sky_horizon_bloom: simd<f32, 4>
+    pub ground_ambient_exposure: simd<f32, 4>
+    pub viewport_wind: simd<f32, 4>
+    pub fog_color_near: simd<f32, 4>
+    pub bloom_tint_far: simd<f32, 4>
+}
+
+/// Pipeline kind tags stored in `DrawCommand.pipeline_kind`.
+pub const PIPE_SKY: u32 = 0u32
+pub const PIPE_TERRAIN: u32 = 1u32
+pub const PIPE_GRASS_INSTANCED: u32 = 2u32
+pub const PIPE_CHARACTER_OPAQUE: u32 = 3u32
+pub const PIPE_CHARACTER_GLOW: u32 = 4u32
+pub const PIPE_DISTANT_HILLS: u32 = 5u32
+
+/// Batched GPU draw command emitted by the zero-allocation frame compiler (32 bytes).
+@repr(C)
+@derive(abi.C, abi.Metal, abi.Wgsl, Copy)
+pub struct DrawCommand {
+    pub mesh_id: u32
+    pub pipeline_kind: u32
+    pub first_index: u32
+    pub index_count: u32
+    pub first_instance: u32
+    pub instance_count: u32
+    pub base_vertex: i32
+    pub sort_key: u32
+}
+
+/// Projected 2D head anchor for SwiftUI / HTML speech bubbles (32 bytes).
+@repr(C)
+@derive(abi.C, abi.Metal, abi.Wgsl, Copy)
+pub struct ScreenAnchor {
+    pub entity_id: u32
+    pub visible: u32
+    pub screen_x: f32
+    pub screen_y: f32
+    pub ndc_depth: f32
+    pub talking_weight: f32
+    pub color_rgba: u32
+    pub archetype: u32
+}
+
+/// Per-frame engine telemetry returned to C, Swift, and WASM hosts (48 bytes).
+/// Uses 32-bit fields so every target including WGSL/Metal/C agrees cleanly.
+@repr(C)
+@derive(abi.C, abi.Metal, abi.Wgsl, Copy)
+pub struct EngineStats {
+    pub frame_index: u32
+    pub total_entities: u32
+    pub visible_entities: u32
+    pub culled_entities: u32
+    pub grass_total: u32
+    pub grass_visible: u32
+    pub flower_visible: u32
+    pub draw_calls: u32
+    pub triangle_count: u32
+    pub light_count: u32
+    pub step_time_ns: u32
+    pub encode_time_ns: u32
+}
+
+/// Helper to pack four `f32` values into a `simd<f32, 4>`.
+@inline
+pub fn f4(x: f32, y: f32, z: f32, w: f32) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([x, y, z, w])
+}
+
+/// Helper to unpack lane 0..3 from `simd<f32, 4>`.
+@inline pub fn f4_x(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 0u64) }
+@inline pub fn f4_y(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 1u64) }
+@inline pub fn f4_z(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 2u64) }
+@inline pub fn f4_w(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 3u64) }
+
+/// Convert a `math.Vec4` into `simd<f32, 4>`.
+@inline
+pub fn vec4_to_f4(v: math.Vec4) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([v.x, v.y, v.z, v.w])
+}
+
+/// Construct a `Vertex3D`.
+@inline
+pub fn vertex_new(
+    px: f32, py: f32, pz: f32, u: f32,
+    nx: f32, ny: f32, nz: f32, v: f32,
+    r: f32, g: f32, b: f32, a: f32,
+) -> Vertex3D {
+    Vertex3D {
+        pos_u: f4(px, py, pz, u),
+        norm_v: f4(nx, ny, nz, v),
+        color: f4(r, g, b, a),
+    }
+}
+
+/// Construct a zeroed `EngineStats`.
+@inline
+pub fn stats_zero() -> EngineStats {
+    EngineStats {
+        frame_index: 0u32,
+        total_entities: 0u32,
+        visible_entities: 0u32,
+        culled_entities: 0u32,
+        grass_total: 0u32,
+        grass_visible: 0u32,
+        flower_visible: 0u32,
+        draw_calls: 0u32,
+        triangle_count: 0u32,
+        light_count: 0u32,
+        step_time_ns: 0u32,
+        encode_time_ns: 0u32,
+    }
+}

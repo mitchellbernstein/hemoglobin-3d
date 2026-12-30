@@ -1,0 +1,39 @@
+/// ABI byte-size, alignment, and C11/Metal/WGSL codegen verification tests.
+namespace crimson
+
+test "all GPU ABI structs match exact 16-byte aligned sizes" {
+    assert std.mem.size_of<Vertex3D>() == 48u64
+    assert std.mem.size_of<MeshInstance>() == 112u64
+    assert std.mem.size_of<GrassInstance>() == 32u64
+    assert std.mem.size_of<PointLight>() == 32u64
+    assert std.mem.size_of<FrameUniforms>() == 256u64
+    assert std.mem.size_of<DrawCommand>() == 32u64
+    assert std.mem.size_of<ScreenAnchor>() == 32u64
+    assert std.mem.size_of<EngineStats>() == 48u64
+
+    assert std.mem.align_of<Vertex3D>() == 16u64
+    assert std.mem.align_of<MeshInstance>() == 16u64
+    assert std.mem.align_of<GrassInstance>() == 16u64
+    assert std.mem.align_of<PointLight>() == 16u64
+    assert std.mem.align_of<FrameUniforms>() == 16u64
+}
+
+test "codegen emits valid non-empty C, Metal, and WGSL headers" {
+    let c_hdr = emit_c_types_header()
+    assert c_hdr.contains("CRIMSON_TYPES_H")
+    assert c_hdr.contains("FrameUniforms")
+    assert c_hdr.contains("Vertex3D")
+    assert c_hdr.contains("GrassInstance")
+    assert c_hdr.contains("PointLight")
+
+    let m_hdr = emit_metal_types_header()
+    assert m_hdr.contains("FrameUniforms")
+    assert m_hdr.contains("MeshInstance")
+    assert m_hdr.contains("static_assert")
+
+    let w_hdr = emit_wgsl_types_header()
+    assert w_hdr.contains("struct FrameUniforms")
+    assert w_hdr.contains("struct Vertex3D")
+    assert w_hdr.contains("struct GrassInstance")
+    assert w_hdr.contains("struct DrawCommand")
+}

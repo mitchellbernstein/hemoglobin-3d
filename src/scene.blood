@@ -1,0 +1,597 @@
+/// SoA scene representation, frustum culling, spring-damped camera rig, meadow spatial chunks,
+/// and deterministic randomized glowing avatar system.
+///
+/// All per-frame updates (`step`) execute strictly in place with zero heap allocations.
+namespace crimson
+
+/// Spatial grid resolution for meadow frustum culling (8 x 8 = 64 tiles).
+pub const MEADOW_CHUNK_SIDE: u32 = 8u32
+pub const MEADOW_CHUNK_COUNT: u32 = 64u32
+
+/// Default grass and flower counts for real-time interactive rendering.
+pub const DEFAULT_GRASS_COUNT: u32 = 12000u32
+pub const DEFAULT_FLOWER_COUNT: u32 = 1800u32
+
+/// A single normalized frustum plane `dot(normal, p) + d >= 0` means inside.
+@derive(Copy)
+pub struct Plane {
+    pub nx: f32
+    pub ny: f32
+    pub nz: f32
+    pub d: f32
+}
+
+/// Six frustum planes extracted from a column-major right-handed `[0, 1]` `view_proj` matrix.
+@derive(Copy)
+pub struct Frustum {
+    pub left: Plane
+    pub right: Plane
+    pub bottom: Plane
+    pub top: Plane
+    pub near: Plane
+    pub far: Plane
+}
+
+@inline
+priv fn normalize_plane(nx: f32, ny: f32, nz: f32, d: f32) -> Plane {
+    let n = math.Vec3.new(nx, ny, nz)
+    let len = sqrt_pos(n.dot(n))
+    if len <= 1.0e-7f32 {
+        Plane { nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, d: 0.0f32 }
+    } else {
+        let inv = 1.0f32 / len
+        Plane { nx: nx * inv, ny: ny * inv, nz: nz * inv, d: d * inv }
+    }
+}
+
+/// Extract normalized Gribb-Hartmann frustum planes for a `[0, 1]` clip-depth matrix (Metal/WebGPU).
+pub fn frustum_from_view_proj(vp: math.Mat4) -> Frustum {
+    // Rows of column-major matrix `vp`.
+    let r0x = vp.x_axis.x
+    let r0y = vp.y_axis.x
+    let r0z = vp.z_axis.x
+    let r0w = vp.w_axis.x
+
+    let r1x = vp.x_axis.y
+    let r1y = vp.y_axis.y
+    let r1z = vp.z_axis.y
+    let r1w = vp.w_axis.y
+
+    let r2x = vp.x_axis.z
+    let r2y = vp.y_axis.z
+    let r2z = vp.z_axis.z
+    let r2w = vp.w_axis.z
+
+    let r3x = vp.x_axis.w
+    let r3y = vp.y_axis.w
+    let r3z = vp.z_axis.w
+    let r3w = vp.w_axis.w
+
+    Frustum {
+        left: normalize_plane(r3x + r0x, r3y + r0y, r3z + r0z, r3w + r0w),
+        right: normalize_plane(r3x - r0x, r3y - r0y, r3z - r0z, r3w - r0w),
+        bottom: normalize_plane(r3x + r1x, r3y + r1y, r3z + r1z, r3w + r1w),
+        top: normalize_plane(r3x - r1x, r3y - r1y, r3z - r1z, r3w - r1w),
+        // Depth [0, 1]: near plane is z >= 0 (row 2 directly), far plane is z <= w (row 3 - row 2).
+        near: normalize_plane(r2x, r2y, r2z, r2w),
+        far: normalize_plane(r3x - r2x, r3y - r2y, r3z - r2z, r3w - r2w),
+    }
+}
+
+@inline
+priv fn plane_intersects_aabb(p: Plane, b: math.Aabb) -> bool {
+    let px = if p.nx >= 0.0f32 { b.max.x } else { b.min.x }
+    let py = if p.ny >= 0.0f32 { b.max.y } else { b.min.y }
+    let pz = if p.nz >= 0.0f32 { b.max.z } else { b.min.z }
+    p.nx * px + p.ny * py + p.nz * pz + p.d >= 0.0f32
+}
+
+/// Returns true if `b` is inside or intersecting all six frustum planes.
+@inline
+pub fn frustum_intersects_aabb(f: Frustum, b: math.Aabb) -> bool {
+    if b.is_empty() { return false }
+    plane_intersects_aabb(f.left, b)
+        && plane_intersects_aabb(f.right, b)
+        && plane_intersects_aabb(f.bottom, b)
+        && plane_intersects_aabb(f.top, b)
+        && plane_intersects_aabb(f.near, b)
+        && plane_intersects_aabb(f.far, b)
+}
+
+/// Spring-damped orbit camera rig targeting the onboarding meadow clearing.
+@derive(Copy)
+pub struct CameraRig {
+    pub yaw: motion.Value
+    pub pitch: motion.Value
+    pub distance: motion.Value
+    pub target_x: motion.Value
+    pub target_y: motion.Value
+    pub pointer_x: motion.Value
+    pub pointer_y: motion.Value
+    pub fov_y: f32
+    pub aspect: f32
+    pub z_near: f32
+    pub z_far: f32
+}
+
+pub fn camera_rig_default(width: u32, height: u32) -> CameraRig {
+    let w = if width == 0u32 { 1280.0f32 } else { width.to_f32() }
+    let h = if height == 0u32 { 720.0f32 } else { height.to_f32() }
+    CameraRig {
+        yaw: motion.rest(0.0f32),
+        pitch: motion.rest(0.14f32),
+        distance: motion.rest(6.2f32),
+        target_x: motion.rest(0.0f32),
+        target_y: motion.rest(0.68f32),
+        pointer_x: motion.rest(0.0f32),
+        pointer_y: motion.rest(0.0f32),
+        fov_y: 0.72f32,
+        aspect: w / h,
+        z_near: 0.1f32,
+        z_far: 120.0f32,
+    }
+}
+
+pub fn camera_step(mut cam: CameraRig, dt: f32) {
+    let s = motion.CAMERA.enter
+    let ps = motion.DRIFT.enter
+    let _ = motion.advance(mut cam.yaw, s, dt, 0.0005f32)
+    let _ = motion.advance(mut cam.pitch, s, dt, 0.0005f32)
+    let _ = motion.advance(mut cam.distance, s, dt, 0.001f32)
+    let _ = motion.advance(mut cam.target_x, s, dt, 0.001f32)
+    let _ = motion.advance(mut cam.target_y, s, dt, 0.001f32)
+    let _ = motion.advance(mut cam.pointer_x, ps, dt, 0.0005f32)
+    let _ = motion.advance(mut cam.pointer_y, ps, dt, 0.0005f32)
+}
+
+pub fn camera_eye(cam: CameraRig) -> math.Vec3 {
+    let yaw = cam.yaw.x + cam.pointer_x.x * 0.11f32
+    let pitch = std.f32.clamp(cam.pitch.x + cam.pointer_y.x * 0.05f32, -0.02f32, 0.75f32)
+    let dist = std.f32.clamp(cam.distance.x, 3.2f32, 16.0f32)
+    let cp = std.f32.cos(pitch)
+    let sp = std.f32.sin(pitch)
+    let sy = std.f32.sin(yaw)
+    let cy = std.f32.cos(yaw)
+    math.Vec3.new(
+        cam.target_x.x + sy * cp * dist,
+        cam.target_y.x + sp * dist,
+        cy * cp * dist,
+    )
+}
+
+pub fn camera_target(cam: CameraRig) -> math.Vec3 {
+    math.Vec3.new(cam.target_x.x, cam.target_y.x, -0.15f32)
+}
+
+pub fn camera_view_proj(cam: CameraRig) -> math.Mat4 {
+    let eye = camera_eye(cam)
+    let tgt = camera_target(cam)
+    let view = math.Mat4.look_at_rh(eye, tgt, math.Vec3.Y)
+    let proj = math.Mat4.perspective_rh_zo(cam.fov_y, cam.aspect, cam.z_near, cam.z_far)
+    proj.mul(view)
+}
+
+/// Apply camera presets for the onboarding flow steps (0..3).
+pub fn camera_apply_step(mut cam: CameraRig, step: u32) {
+    match step % 4u32 {
+        0u32 => {
+            motion.retarget(mut cam.yaw, 0.0f32)
+            motion.retarget(mut cam.pitch, 0.14f32)
+            motion.retarget(mut cam.distance, 6.2f32)
+            motion.retarget(mut cam.target_x, 0.0f32)
+            motion.retarget(mut cam.target_y, 0.68f32)
+        }
+        1u32 => {
+            motion.retarget(mut cam.yaw, -0.06f32)
+            motion.retarget(mut cam.pitch, 0.12f32)
+            motion.retarget(mut cam.distance, 4.9f32)
+            motion.retarget(mut cam.target_x, 0.0f32)
+            motion.retarget(mut cam.target_y, 0.62f32)
+        }
+        2u32 => {
+            motion.retarget(mut cam.yaw, 0.36f32)
+            motion.retarget(mut cam.pitch, 0.18f32)
+            motion.retarget(mut cam.distance, 4.5f32)
+            motion.retarget(mut cam.target_x, -0.8f32)
+            motion.retarget(mut cam.target_y, 0.65f32)
+        }
+        _ => {
+            motion.retarget(mut cam.yaw, -0.34f32)
+            motion.retarget(mut cam.pitch, 0.22f32)
+            motion.retarget(mut cam.distance, 5.2f32)
+            motion.retarget(mut cam.target_x, 0.8f32)
+            motion.retarget(mut cam.target_y, 0.66f32)
+        }
+    }
+}
+
+/// Archetype indices mapping to `MESH_AVATAR_*`.
+pub const ARCHETYPE_BLOB: u32 = 0u32
+pub const ARCHETYPE_SPROUT: u32 = 1u32
+pub const ARCHETYPE_DROPLET: u32 = 2u32
+pub const ARCHETYPE_STAR: u32 = 3u32
+pub const ARCHETYPE_CLOUD: u32 = 4u32
+
+@inline
+pub fn archetype_mesh_id(arch: u32) -> u32 {
+    match arch % 5u32 {
+        0u32 => MESH_AVATAR_BLOB
+        1u32 => MESH_AVATAR_SPROUT
+        2u32 => MESH_AVATAR_DROPLET
+        3u32 => MESH_AVATAR_STAR
+        _ => MESH_AVATAR_CLOUD
+    }
+}
+
+/// A glowing stylized 3D character avatar sitting in the meadow.
+@derive(Copy)
+pub struct CharacterAvatar {
+    pub id: u32
+    pub archetype: u32
+    pub base_x: f32
+    pub base_z: f32
+    pub base_yaw: f32
+    pub scale: f32
+    pub phase: f32
+    pub bob_freq: f32
+    pub albedo_r: f32
+    pub albedo_g: f32
+    pub albedo_b: f32
+    pub glow_r: f32
+    pub glow_g: f32
+    pub glow_b: f32
+    pub glow_intensity: f32
+    pub glow_radius: f32
+    pub squash: motion.Value
+    pub talk_energy: motion.Value
+    pub current_y: f32
+    pub current_yaw: f32
+    pub current_squash: f32
+}
+
+/// Packed RGBA8 color for UI speech bubble border / avatar badge accents.
+@inline
+pub fn pack_rgba8(r: f32, g: f32, b: f32, a: f32) -> u32 {
+    let rb = (std.f32.clamp(r, 0.0f32, 1.0f32) * 255.0f32).to_u32()
+    let gb = (std.f32.clamp(g, 0.0f32, 1.0f32) * 255.0f32).to_u32()
+    let bb = (std.f32.clamp(b, 0.0f32, 1.0f32) * 255.0f32).to_u32()
+    let ab = (std.f32.clamp(a, 0.0f32, 1.0f32) * 255.0f32).to_u32()
+    (rb << 24) | (gb << 16) | (bb << 8) | ab
+}
+
+/// Spatial tile holding a contiguous range of grass/flower instances.
+@derive(Copy)
+pub struct MeadowChunk {
+    pub aabb: math.Aabb
+    pub grass_start: u32
+    pub grass_count: u32
+}
+
+/// Complete engine scene holding geometry, avatars, meadow chunks, and camera state.
+pub struct Scene {
+    pub meshes: MeshLibrary
+    pub camera: CameraRig
+    pub avatars: Vec<CharacterAvatar>
+    pub grass_data: Vec<GrassInstance>
+    pub grass_chunks: Vec<MeadowChunk>
+    pub viewport_w: u32
+    pub viewport_h: u32
+    pub time_sec: f32
+    pub wind_strength: f32
+    pub onboarding_step: u32
+    pub active_speaker: u32
+    pub seed: u64
+    pub frame_index: u32
+    pub last_step_ns: u32
+}
+
+/// Fast deterministic hash to `[0, 1)`.
+@inline
+pub fn hash01(seed: u64, idx: u64, channel: u64) -> f32 {
+    let h = noise.Noise { seed: (seed & 0xFFFF_FFFFu64).to_u32() }.hash(
+        (idx & 0x7FFF_FFFFu64).to_i32(),
+        ((idx >> 16) & 0x7FFF_FFFFu64).to_i32(),
+        (channel & 0x7FFF_FFFFu64).to_i32(),
+        ((seed ^ 0x9E37_79B9u64) & 0x7FFF_FFFFu64).to_i32(),
+    )
+    (h & 0x00FF_FFFFu32).to_f32() / 16777216.0f32
+}
+
+/// Default trio matching the iconic glowing meadow companions:
+/// 0 = lime-green Blob (left), 1 = emerald Sprout (center speaker), 2 = sapphire Droplet (right).
+pub fn default_trio_avatars() -> Vec<CharacterAvatar> {
+    let out = Vec.with_capacity<CharacterAvatar>(3u64)
+    let x0 = -1.78f32
+    let z0 = -0.15f32
+    let x1 = 0.0f32
+    let z1 = -0.35f32
+    let x2 = 1.78f32
+    let z2 = -0.12f32
+
+    out.push(CharacterAvatar {
+        id: 0u32,
+        archetype: ARCHETYPE_BLOB,
+        base_x: x0,
+        base_z: z0,
+        base_yaw: 0.34f32,
+        scale: 0.92f32,
+        phase: 0.2f32,
+        bob_freq: 2.0f32,
+        albedo_r: 0.54f32, albedo_g: 0.94f32, albedo_b: 0.14f32,
+        glow_r: 0.62f32, glow_g: 1.0f32, glow_b: 0.18f32,
+        glow_intensity: 2.65f32,
+        glow_radius: 2.4f32,
+        squash: motion.rest(1.0f32),
+        talk_energy: motion.rest(0.0f32),
+        current_y: terrain_height(x0, z0) + 0.08f32,
+        current_yaw: 0.34f32,
+        current_squash: 1.0f32,
+    })
+
+    out.push(CharacterAvatar {
+        id: 1u32,
+        archetype: ARCHETYPE_SPROUT,
+        base_x: x1,
+        base_z: z1,
+        base_yaw: 0.0f32,
+        scale: 1.02f32,
+        phase: 1.4f32,
+        bob_freq: 2.3f32,
+        albedo_r: 0.14f32, albedo_g: 0.90f32, albedo_b: 0.42f32,
+        glow_r: 0.18f32, glow_g: 1.0f32, glow_b: 0.46f32,
+        glow_intensity: 3.1f32,
+        glow_radius: 2.8f32,
+        squash: motion.rest(1.0f32),
+        talk_energy: motion.rest(1.0f32),
+        current_y: terrain_height(x1, z1) + 0.12f32,
+        current_yaw: 0.0f32,
+        current_squash: 1.0f32,
+    })
+
+    out.push(CharacterAvatar {
+        id: 2u32,
+        archetype: ARCHETYPE_DROPLET,
+        base_x: x2,
+        base_z: z2,
+        base_yaw: -0.34f32,
+        scale: 0.96f32,
+        phase: 2.6f32,
+        bob_freq: 1.9f32,
+        albedo_r: 0.12f32, albedo_g: 0.46f32, albedo_b: 0.98f32,
+        glow_r: 0.18f32, glow_g: 0.56f32, glow_b: 1.0f32,
+        glow_intensity: 2.85f32,
+        glow_radius: 2.5f32,
+        squash: motion.rest(1.0f32),
+        talk_energy: motion.rest(0.0f32),
+        current_y: terrain_height(x2, z2) + 0.08f32,
+        current_yaw: -0.34f32,
+        current_squash: 1.0f32,
+    })
+    out
+}
+
+/// Curated vivid neon-pastel avatar palette (hue-separated for high readability on meadow & dark UI).
+pub fn avatar_palette_color(idx: u32) -> (f32, f32, f32) {
+    match idx % 10u32 {
+        0u32 => (0.58f32, 0.96f32, 0.14f32) // Lime
+        1u32 => (0.14f32, 0.94f32, 0.46f32) // Emerald
+        2u32 => (0.16f32, 0.52f32, 1.0f32)  // Sapphire
+        3u32 => (1.0f32, 0.80f32, 0.14f32)  // Sunburst Gold
+        4u32 => (0.98f32, 0.30f32, 0.52f32) // Coral Pink
+        5u32 => (0.66f32, 0.36f32, 1.0f32)  // Violet Glow
+        6u32 => (0.14f32, 0.86f32, 0.98f32) // Cyan Mist
+        7u32 => (1.0f32, 0.48f32, 0.16f32)  // Tangerine
+        8u32 => (0.96f32, 0.34f32, 0.86f32) // Orchid
+        _ => (0.34f32, 0.98f32, 0.78f32)    // Mint
+    }
+}
+
+/// Deterministically randomize the 3 meadow avatars using `seed` (in place, zero allocations!).
+pub fn scene_randomize_avatars(mut s: Scene, seed: u64) {
+    s.seed = seed
+    let count = s.avatars.len()
+    for i in 0..count {
+        let arch = (hash01(seed, i, 1u64) * 5.0f32).to_u32() % 5u32
+        let col_idx = (hash01(seed, i, 2u64) * 10.0f32).to_u32() + i.to_u32() * 3u32
+        let (cr, cg, cb) = avatar_palette_color(col_idx)
+        let sc = 0.86f32 + hash01(seed, i, 3u64) * 0.24f32
+        s.avatars[i].archetype = arch
+        s.avatars[i].scale = sc
+        s.avatars[i].albedo_r = cr * 0.92f32
+        s.avatars[i].albedo_g = cg * 0.92f32
+        s.avatars[i].albedo_b = cb * 0.92f32
+        s.avatars[i].glow_r = cr
+        s.avatars[i].glow_g = cg
+        s.avatars[i].glow_b = cb
+        s.avatars[i].glow_intensity = 2.65f32 + hash01(seed, i, 4u64) * 0.75f32
+        s.avatars[i].bob_freq = 1.8f32 + hash01(seed, i, 5u64) * 0.9f32
+        // Give each avatar a playful pop-in squash impulse!
+        s.avatars[i].squash.v = 3.8f32
+        motion.retarget(mut s.avatars[i].squash, 1.0f32)
+    }
+}
+
+/// Build spatially bucketed meadow grass and wildflower instances across 8x8 chunks.
+pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Vec<GrassInstance>, Vec<MeadowChunk>) {
+    let total = grass_count + flower_count
+    let data = Vec.with_capacity<GrassInstance>(total.to_u64())
+    let chunks = Vec.with_capacity<MeadowChunk>(MEADOW_CHUNK_COUNT.to_u64())
+
+    let field_w = 24.0f32
+    let field_d = 18.0f32
+    let x_min = -field_w * 0.5f32
+    let z_min = -11.5f32
+    let tile_w = field_w / MEADOW_CHUNK_SIDE.to_f32()
+    let tile_d = field_d / MEADOW_CHUNK_SIDE.to_f32()
+
+    let g_per_chunk = grass_count / MEADOW_CHUNK_COUNT
+    let f_per_chunk = flower_count / MEADOW_CHUNK_COUNT
+
+    for cz in 0..MEADOW_CHUNK_SIDE {
+        for cx in 0..MEADOW_CHUNK_SIDE {
+            let chunk_id = (cz * MEADOW_CHUNK_SIDE + cx).to_u64()
+            let tx0 = x_min + cx.to_f32() * tile_w
+            let tz0 = z_min + cz.to_f32() * tile_d
+            let start = data.len().to_u32()
+            let box_acc = math.Aabb.EMPTY
+
+            // Grass blades inside this tile.
+            for k in 0..g_per_chunk {
+                let gi = chunk_id * 4096u64 + k.to_u64()
+                let px = tx0 + hash01(seed, gi, 10u64) * tile_w
+                let pz = tz0 + hash01(seed, gi, 11u64) * tile_d
+                // Slightly thin grass directly underneath character bodies so silhouettes stay crisp.
+                let d0 = (px + 1.78f32) * (px + 1.78f32) + (pz + 0.15f32) * (pz + 0.15f32)
+                let d1 = px * px + (pz + 0.35f32) * (pz + 0.35f32)
+                let d2 = (px - 1.78f32) * (px - 1.78f32) + (pz + 0.12f32) * (pz + 0.12f32)
+                let clear = d0 < 0.08f32 || d1 < 0.09f32 || d2 < 0.08f32
+                if !clear {
+                    let py = terrain_height(px, pz)
+                    let scale = 0.72f32 + hash01(seed, gi, 12u64) * 0.78f32
+                    let lean_ang = hash01(seed, gi, 13u64) * std.f32.TAU
+                    let lean_mag = 0.15f32 + hash01(seed, gi, 14u64) * 0.45f32
+                    let phase = hash01(seed, gi, 15u64) * std.f32.TAU
+                    data.push(GrassInstance {
+                        pos_scale: f4(px, py, pz, scale),
+                        dir_phase_kind: f4(std.f32.cos(lean_ang) * lean_mag, std.f32.sin(lean_ang) * lean_mag, phase, 0.0f32),
+                    })
+                    box_acc = box_acc.expand(math.Vec3.new(px, py, pz))
+                    box_acc = box_acc.expand(math.Vec3.new(px, py + 0.55f32 * scale, pz))
+                }
+            }
+
+            // Wildflowers clustered organically in this tile.
+            for k in 0..f_per_chunk {
+                let fi = chunk_id * 4096u64 + 2048u64 + k.to_u64()
+                let px = tx0 + hash01(seed, fi, 20u64) * tile_w
+                let pz = tz0 + hash01(seed, fi, 21u64) * tile_d
+                let d0 = (px + 1.78f32) * (px + 1.78f32) + (pz + 0.15f32) * (pz + 0.15f32)
+                let d1 = px * px + (pz + 0.35f32) * (pz + 0.35f32)
+                let d2 = (px - 1.78f32) * (px - 1.78f32) + (pz + 0.12f32) * (pz + 0.12f32)
+                if d0 >= 0.16f32 && d1 >= 0.18f32 && d2 >= 0.16f32 {
+                    let py = terrain_height(px, pz)
+                    let scale = 0.78f32 + hash01(seed, fi, 22u64) * 0.65f32
+                    let lean_ang = hash01(seed, fi, 23u64) * std.f32.TAU
+                    let phase = hash01(seed, fi, 24u64) * std.f32.TAU
+                    let kind = if hash01(seed, fi, 25u64) > 0.78f32 { 2.0f32 } else { 1.0f32 }
+                    data.push(GrassInstance {
+                        pos_scale: f4(px, py, pz, scale),
+                        dir_phase_kind: f4(std.f32.cos(lean_ang) * 0.2f32, std.f32.sin(lean_ang) * 0.2f32, phase, kind),
+                    })
+                    box_acc = box_acc.expand(math.Vec3.new(px, py, pz))
+                    box_acc = box_acc.expand(math.Vec3.new(px, py + 0.42f32 * scale, pz))
+                }
+            }
+
+            let count = data.len().to_u32() - start
+            chunks.push(MeadowChunk {
+                aabb: box_acc,
+                grass_start: start,
+                grass_count: count,
+            })
+        }
+    }
+
+    (data, chunks)
+}
+
+/// Construct a complete default `Scene` ready for immediate zero-alloc stepping and rendering.
+pub fn scene_new(width: u32, height: u32, seed: u64, grass_count: u32, flower_count: u32) -> Scene {
+    let (grass_data, grass_chunks) = build_meadow_field(seed, grass_count, flower_count)
+    let scene = Scene {
+        meshes: build_default_mesh_library(),
+        camera: camera_rig_default(width, height),
+        avatars: default_trio_avatars(),
+        grass_data,
+        grass_chunks,
+        viewport_w: if width == 0u32 { 1280u32 } else { width },
+        viewport_h: if height == 0u32 { 720u32 } else { height },
+        time_sec: 0.0f32,
+        wind_strength: 0.75f32,
+        onboarding_step: 0u32,
+        active_speaker: 1u32,
+        seed,
+        frame_index: 0u32,
+        last_step_ns: 0u32,
+    }
+    scene
+}
+
+pub fn scene_resize(mut s: Scene, width: u32, height: u32) {
+    if width > 0u32 && height > 0u32 {
+        s.viewport_w = width
+        s.viewport_h = height
+        s.camera.aspect = width.to_f32() / height.to_f32()
+    }
+}
+
+pub fn scene_set_pointer(mut s: Scene, nx: f32, ny: f32) {
+    motion.retarget(mut s.camera.pointer_x, std.f32.clamp(nx, -1.0f32, 1.0f32))
+    motion.retarget(mut s.camera.pointer_y, std.f32.clamp(ny, -1.0f32, 1.0f32))
+}
+
+pub fn scene_orbit_camera(mut s: Scene, dx: f32, dy: f32, zoom: f32) {
+    let nyaw = std.f32.clamp(s.camera.yaw.to + dx * 0.008f32, -1.1f32, 1.1f32)
+    let npitch = std.f32.clamp(s.camera.pitch.to + dy * 0.006f32, 0.02f32, 0.65f32)
+    let ndist = std.f32.clamp(s.camera.distance.to + zoom * 0.05f32, 3.4f32, 12.0f32)
+    motion.retarget(mut s.camera.yaw, nyaw)
+    motion.retarget(mut s.camera.pitch, npitch)
+    motion.retarget(mut s.camera.distance, ndist)
+}
+
+pub fn scene_set_onboarding_step(mut s: Scene, step: u32) {
+    s.onboarding_step = step % 4u32
+    camera_apply_step(mut s.camera, s.onboarding_step)
+    let speaker = match s.onboarding_step {
+        0u32 => 1u32
+        1u32 => 1u32
+        2u32 => 0u32
+        _ => 2u32
+    }
+    scene_trigger_talk(mut s, speaker)
+}
+
+pub fn scene_trigger_talk(mut s: Scene, character_idx: u32) {
+    let count = s.avatars.len()
+    if count == 0u64 { return }
+    let idx = character_idx % count.to_u32()
+    s.active_speaker = idx
+    for i in 0..count {
+        if i.to_u32() == idx {
+            motion.retarget(mut s.avatars[i].talk_energy, 1.0f32)
+            s.avatars[i].squash.v = 2.6f32
+            motion.retarget(mut s.avatars[i].squash, 1.0f32)
+        } else {
+            motion.retarget(mut s.avatars[i].talk_energy, 0.0f32)
+        }
+    }
+}
+
+/// Strictly zero-allocation per-frame simulation update.
+pub fn scene_step(mut s: Scene, dt_raw: f32) {
+    let dt = std.f32.clamp(dt_raw, 0.0f32, 0.05f32)
+    s.time_sec = s.time_sec + dt
+    s.frame_index = s.frame_index + 1u32
+    camera_step(mut s.camera, dt)
+
+    let sp = motion.POP.enter
+    let sp_talk = motion.SETTLE.enter
+    let eye = camera_eye(s.camera)
+    let n = s.avatars.len()
+    for i in 0..n {
+        let _ = motion.advance(mut s.avatars[i].squash, sp, dt, 0.0005f32)
+        let _ = motion.advance(mut s.avatars[i].talk_energy, sp_talk, dt, 0.001f32)
+        let av = s.avatars[i]
+        let ground_y = terrain_height(av.base_x, av.base_z)
+        let idle_bob = std.f32.sin(s.time_sec * av.bob_freq + av.phase) * 0.055f32
+        let talk_hop = std.f32.abs(std.f32.sin(s.time_sec * 6.5f32 + av.phase)) * 0.14f32 * av.talk_energy.x
+        let talk_squash = 1.0f32 + std.f32.sin(s.time_sec * 13.0f32 + av.phase) * 0.06f32 * av.talk_energy.x
+        s.avatars[i].current_y = ground_y + 0.06f32 + idle_bob + talk_hop
+        s.avatars[i].current_squash = std.f32.clamp(av.squash.x * talk_squash, 0.72f32, 1.32f32)
+        // Gently face toward the camera mixed with conversation gaze toward center.
+        let to_cam_x = eye.x - av.base_x
+        let to_cam_z = eye.z - av.base_z
+        let look_yaw = std.f32.atan2(to_cam_x, to_cam_z)
+        s.avatars[i].current_yaw = av.base_yaw * 0.55f32 + look_yaw * 0.45f32 + std.f32.sin(s.time_sec * 1.1f32 + av.phase) * 0.08f32
+    }
+}

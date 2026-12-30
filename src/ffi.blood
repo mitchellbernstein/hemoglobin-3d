@@ -1,0 +1,408 @@
+/// C11 & WebAssembly FFI surface exporting Crimson3D to Swift/Metal, WebGPU/WebGL2, and C hosts.
+///
+/// Ownership and lifetime contract (matches `examples/c-host`):
+/// - Engine instances live in `std.hot` opaque `u64` boxes (zero mutable globals).
+/// - Functions never return pointers to temporary Blood allocations. Hosts query `*_count(handle)`
+///   and pass their own destination slice (`MTLBuffer.contents()`, WASM linear memory, or C array)
+///   into `crimson_copy_*`, which writes straight into host memory in one tight loop.
+namespace crimson
+
+/// Combined owning engine instance stored behind an opaque `u64` FFI handle.
+pub struct EngineInstance {
+    pub scene: Scene
+    pub fb: FrameBuffers
+}
+
+/// Create a new Crimson3D engine instance and return its opaque handle (0 on failure).
+@export("crimson_create")
+pub fn crimson_create(width: u32, height: u32, seed: u64) -> u64 {
+    let w = if width == 0u32 { 1280u32 } else { width }
+    let h = if height == 0u32 { 720u32 } else { height }
+    let scene = scene_new(w, h, seed, DEFAULT_GRASS_COUNT, DEFAULT_FLOWER_COUNT)
+    let total_g = scene.grass_data.len().to_u32()
+    let fb = frame_buffers_new(total_g, scene.avatars.len().to_u32())
+    compile_frame(scene, mut fb)
+    let inst = EngineInstance { scene, fb }
+    match std.hot.try_box_new(move inst) {
+        .Ok(raw) => raw
+        .Err(_) => 0u64
+    }
+}
+
+/// Destroy an engine instance previously returned by `crimson_create`.
+@export("crimson_destroy")
+pub fn crimson_destroy(handle: u64) {
+    if handle == 0u64 { return }
+    let _ = std.hot.try_box_drop<EngineInstance>(handle)
+}
+
+/// Update viewport dimensions and camera aspect ratio.
+@export("crimson_resize")
+pub fn crimson_resize(handle: u64, width: u32, height: u32) {
+    if handle == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        scene_resize(mut inst.scene, width, height)
+        compile_frame(inst.scene, mut inst.fb)
+        1u32
+    }
+}
+
+/// Advance simulation by `dt` seconds and compile the next frame (zero heap allocations).
+@export("crimson_step")
+pub fn crimson_step(handle: u64, dt: f32) {
+    if handle == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        scene_step(mut inst.scene, dt)
+        compile_frame(inst.scene, mut inst.fb)
+        1u32
+    }
+}
+
+/// Update normalized pointer coordinates `[-1, 1]` for subtle camera parallax.
+@export("crimson_set_pointer")
+pub fn crimson_set_pointer(handle: u64, nx: f32, ny: f32, _down: u32) {
+    if handle == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        scene_set_pointer(mut inst.scene, nx, ny)
+        1u32
+    }
+}
+
+/// Apply an orbit drag delta and zoom delta to the spring-damped camera rig.
+@export("crimson_orbit_camera")
+pub fn crimson_orbit_camera(handle: u64, dx: f32, dy: f32, zoom: f32) {
+    if handle == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        scene_orbit_camera(mut inst.scene, dx, dy, zoom)
+        1u32
+    }
+}
+
+/// Transition to onboarding step `0..3` (moves camera rig and swaps active speaker).
+@export("crimson_set_onboarding_step")
+pub fn crimson_set_onboarding_step(handle: u64, step: u32) {
+    if handle == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        scene_set_onboarding_step(mut inst.scene, step)
+        1u32
+    }
+}
+
+/// Trigger talking bounce & highlight glow on character `character_idx`.
+@export("crimson_trigger_talk")
+pub fn crimson_trigger_talk(handle: u64, character_idx: u32) {
+    if handle == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        scene_trigger_talk(mut inst.scene, character_idx)
+        1u32
+    }
+}
+
+/// Deterministically randomize all avatar archetypes, palettes, and scales from `seed`.
+@export("crimson_randomize_avatars")
+pub fn crimson_randomize_avatars(handle: u64, seed: u64) {
+    if handle == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        scene_randomize_avatars(mut inst.scene, seed)
+        compile_frame(inst.scene, mut inst.fb)
+        1u32
+    }
+}
+
+/// Copy `FrameUniforms` (16 x vec4 = 256B = 64 f32) into caller's float buffer. Returns floats written.
+@export("crimson_copy_frame_uniforms")
+pub fn crimson_copy_frame_uniforms(handle: u64, mut out: [f32]) -> u32 {
+    if handle == 0u64 || out.len() < 64u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let u = inst.fb.uniforms
+        out[0] = f4_x(u.vp_col0); out[1] = f4_y(u.vp_col0); out[2] = f4_z(u.vp_col0); out[3] = f4_w(u.vp_col0)
+        out[4] = f4_x(u.vp_col1); out[5] = f4_y(u.vp_col1); out[6] = f4_z(u.vp_col1); out[7] = f4_w(u.vp_col1)
+        out[8] = f4_x(u.vp_col2); out[9] = f4_y(u.vp_col2); out[10] = f4_z(u.vp_col2); out[11] = f4_w(u.vp_col2)
+        out[12] = f4_x(u.vp_col3); out[13] = f4_y(u.vp_col3); out[14] = f4_z(u.vp_col3); out[15] = f4_w(u.vp_col3)
+        out[16] = f4_x(u.inv_vp_col0); out[17] = f4_y(u.inv_vp_col0); out[18] = f4_z(u.inv_vp_col0); out[19] = f4_w(u.inv_vp_col0)
+        out[20] = f4_x(u.inv_vp_col1); out[21] = f4_y(u.inv_vp_col1); out[22] = f4_z(u.inv_vp_col1); out[23] = f4_w(u.inv_vp_col1)
+        out[24] = f4_x(u.inv_vp_col2); out[25] = f4_y(u.inv_vp_col2); out[26] = f4_z(u.inv_vp_col2); out[27] = f4_w(u.inv_vp_col2)
+        out[28] = f4_x(u.inv_vp_col3); out[29] = f4_y(u.inv_vp_col3); out[30] = f4_z(u.inv_vp_col3); out[31] = f4_w(u.inv_vp_col3)
+        out[32] = f4_x(u.camera_pos_time); out[33] = f4_y(u.camera_pos_time); out[34] = f4_z(u.camera_pos_time); out[35] = f4_w(u.camera_pos_time)
+        out[36] = f4_x(u.sun_dir_intensity); out[37] = f4_y(u.sun_dir_intensity); out[38] = f4_z(u.sun_dir_intensity); out[39] = f4_w(u.sun_dir_intensity)
+        out[40] = f4_x(u.sky_zenith_fog); out[41] = f4_y(u.sky_zenith_fog); out[42] = f4_z(u.sky_zenith_fog); out[43] = f4_w(u.sky_zenith_fog)
+        out[44] = f4_x(u.sky_horizon_bloom); out[45] = f4_y(u.sky_horizon_bloom); out[46] = f4_z(u.sky_horizon_bloom); out[47] = f4_w(u.sky_horizon_bloom)
+        out[48] = f4_x(u.ground_ambient_exposure); out[49] = f4_y(u.ground_ambient_exposure); out[50] = f4_z(u.ground_ambient_exposure); out[51] = f4_w(u.ground_ambient_exposure)
+        out[52] = f4_x(u.viewport_wind); out[53] = f4_y(u.viewport_wind); out[54] = f4_z(u.viewport_wind); out[55] = f4_w(u.viewport_wind)
+        out[56] = f4_x(u.fog_color_near); out[57] = f4_y(u.fog_color_near); out[58] = f4_z(u.fog_color_near); out[59] = f4_w(u.fog_color_near)
+        out[60] = f4_x(u.bloom_tint_far); out[61] = f4_y(u.bloom_tint_far); out[62] = f4_z(u.bloom_tint_far); out[63] = f4_w(u.bloom_tint_far)
+        64u32
+    }
+    res ?? 0u32
+}
+
+/// Copy `EngineStats` (12 x u32 = 48B) into caller's u32 buffer. Returns u32 count written.
+@export("crimson_copy_stats")
+pub fn crimson_copy_stats(handle: u64, mut out: [u32]) -> u32 {
+    if handle == 0u64 || out.len() < 12u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let s = inst.fb.stats
+        out[0] = s.frame_index
+        out[1] = s.total_entities
+        out[2] = s.visible_entities
+        out[3] = s.culled_entities
+        out[4] = s.grass_total
+        out[5] = s.grass_visible
+        out[6] = s.flower_visible
+        out[7] = s.draw_calls
+        out[8] = s.triangle_count
+        out[9] = s.light_count
+        out[10] = s.step_time_ns
+        out[11] = s.encode_time_ns
+        12u32
+    }
+    res ?? 0u32
+}
+
+@export("crimson_vertex_count")
+pub fn crimson_vertex_count(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.scene.meshes.vertices.len().to_u32() }) ?? 0u32
+}
+
+/// Copy packed `Vertex3D` stream (12 f32 per vertex) into caller's float buffer.
+@export("crimson_copy_vertices")
+pub fn crimson_copy_vertices(handle: u64, mut out: [f32]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let verts = inst.scene.meshes.vertices.view_of()
+        let max_v = out.len() / 12u64
+        let n = if verts.len() < max_v { verts.len() } else { max_v }
+        for i in 0..n {
+            let v = verts[i]
+            let off = i * 12u64
+            out[off] = f4_x(v.pos_u)
+            out[off + 1u64] = f4_y(v.pos_u)
+            out[off + 2u64] = f4_z(v.pos_u)
+            out[off + 3u64] = f4_w(v.pos_u)
+            out[off + 4u64] = f4_x(v.norm_v)
+            out[off + 5u64] = f4_y(v.norm_v)
+            out[off + 6u64] = f4_z(v.norm_v)
+            out[off + 7u64] = f4_w(v.norm_v)
+            out[off + 8u64] = f4_x(v.color)
+            out[off + 9u64] = f4_y(v.color)
+            out[off + 10u64] = f4_z(v.color)
+            out[off + 11u64] = f4_w(v.color)
+        }
+        n.to_u32()
+    }
+    res ?? 0u32
+}
+
+@export("crimson_index_count")
+pub fn crimson_index_count(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.scene.meshes.indices.len().to_u32() }) ?? 0u32
+}
+
+/// Copy unified `u32` index buffer into caller's u32 buffer.
+@export("crimson_copy_indices")
+pub fn crimson_copy_indices(handle: u64, mut out: [u32]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let idxs = inst.scene.meshes.indices.view_of()
+        let n = if idxs.len() < out.len() { idxs.len() } else { out.len() }
+        for i in 0..n {
+            out[i] = idxs[i]
+        }
+        n.to_u32()
+    }
+    res ?? 0u32
+}
+
+@export("crimson_mesh_instance_count")
+pub fn crimson_mesh_instance_count(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.fb.mesh_instances.len().to_u32() }) ?? 0u32
+}
+
+/// Copy packed `MeshInstance` stream (28 f32 = 112B per instance) into caller's float buffer.
+@export("crimson_copy_mesh_instances")
+pub fn crimson_copy_mesh_instances(handle: u64, mut out: [f32]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let src = inst.fb.mesh_instances.view_of()
+        let max_n = out.len() / 28u64
+        let n = if src.len() < max_n { src.len() } else { max_n }
+        for i in 0..n {
+            let m = src[i]
+            let off = i * 28u64
+            out[off] = f4_x(m.model_col0)
+            out[off + 1u64] = f4_y(m.model_col0)
+            out[off + 2u64] = f4_z(m.model_col0)
+            out[off + 3u64] = f4_w(m.model_col0)
+            out[off + 4u64] = f4_x(m.model_col1)
+            out[off + 5u64] = f4_y(m.model_col1)
+            out[off + 6u64] = f4_z(m.model_col1)
+            out[off + 7u64] = f4_w(m.model_col1)
+            out[off + 8u64] = f4_x(m.model_col2)
+            out[off + 9u64] = f4_y(m.model_col2)
+            out[off + 10u64] = f4_z(m.model_col2)
+            out[off + 11u64] = f4_w(m.model_col2)
+            out[off + 12u64] = f4_x(m.model_col3)
+            out[off + 13u64] = f4_y(m.model_col3)
+            out[off + 14u64] = f4_z(m.model_col3)
+            out[off + 15u64] = f4_w(m.model_col3)
+            out[off + 16u64] = f4_x(m.albedo_roughness)
+            out[off + 17u64] = f4_y(m.albedo_roughness)
+            out[off + 18u64] = f4_z(m.albedo_roughness)
+            out[off + 19u64] = f4_w(m.albedo_roughness)
+            out[off + 20u64] = f4_x(m.emissive_metallic)
+            out[off + 21u64] = f4_y(m.emissive_metallic)
+            out[off + 22u64] = f4_z(m.emissive_metallic)
+            out[off + 23u64] = f4_w(m.emissive_metallic)
+            out[off + 24u64] = f4_x(m.params)
+            out[off + 25u64] = f4_y(m.params)
+            out[off + 26u64] = f4_z(m.params)
+            out[off + 27u64] = f4_w(m.params)
+        }
+        n.to_u32()
+    }
+    res ?? 0u32
+}
+
+@export("crimson_grass_instance_count")
+pub fn crimson_grass_instance_count(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.fb.grass_instances.len().to_u32() }) ?? 0u32
+}
+
+/// Copy packed `GrassInstance` stream (8 f32 = 32B per instance) into caller's float buffer.
+@export("crimson_copy_grass_instances")
+pub fn crimson_copy_grass_instances(handle: u64, mut out: [f32]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let src = inst.fb.grass_instances.view_of()
+        let max_n = out.len() / 8u64
+        let n = if src.len() < max_n { src.len() } else { max_n }
+        for i in 0..n {
+            let g = src[i]
+            let off = i * 8u64
+            out[off] = f4_x(g.pos_scale)
+            out[off + 1u64] = f4_y(g.pos_scale)
+            out[off + 2u64] = f4_z(g.pos_scale)
+            out[off + 3u64] = f4_w(g.pos_scale)
+            out[off + 4u64] = f4_x(g.dir_phase_kind)
+            out[off + 5u64] = f4_y(g.dir_phase_kind)
+            out[off + 6u64] = f4_z(g.dir_phase_kind)
+            out[off + 7u64] = f4_w(g.dir_phase_kind)
+        }
+        n.to_u32()
+    }
+    res ?? 0u32
+}
+
+@export("crimson_point_light_count")
+pub fn crimson_point_light_count(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.fb.point_lights.len().to_u32() }) ?? 0u32
+}
+
+/// Copy packed `PointLight` stream (8 f32 = 32B per light) into caller's float buffer.
+@export("crimson_copy_point_lights")
+pub fn crimson_copy_point_lights(handle: u64, mut out: [f32]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let src = inst.fb.point_lights.view_of()
+        let max_n = out.len() / 8u64
+        let n = if src.len() < max_n { src.len() } else { max_n }
+        for i in 0..n {
+            let pl = src[i]
+            let off = i * 8u64
+            out[off] = f4_x(pl.pos_radius)
+            out[off + 1u64] = f4_y(pl.pos_radius)
+            out[off + 2u64] = f4_z(pl.pos_radius)
+            out[off + 3u64] = f4_w(pl.pos_radius)
+            out[off + 4u64] = f4_x(pl.color_intensity)
+            out[off + 5u64] = f4_y(pl.color_intensity)
+            out[off + 6u64] = f4_z(pl.color_intensity)
+            out[off + 7u64] = f4_w(pl.color_intensity)
+        }
+        n.to_u32()
+    }
+    res ?? 0u32
+}
+
+@export("crimson_draw_command_count")
+pub fn crimson_draw_command_count(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.fb.draw_commands.len().to_u32() }) ?? 0u32
+}
+
+/// Copy packed `DrawCommand` stream (8 u32 = 32B per command) into caller's u32 buffer.
+@export("crimson_copy_draw_commands")
+pub fn crimson_copy_draw_commands(handle: u64, mut out: [u32]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let src = inst.fb.draw_commands.view_of()
+        let max_n = out.len() / 8u64
+        let n = if src.len() < max_n { src.len() } else { max_n }
+        for i in 0..n {
+            let dc = src[i]
+            let off = i * 8u64
+            out[off] = dc.mesh_id
+            out[off + 1u64] = dc.pipeline_kind
+            out[off + 2u64] = dc.first_index
+            out[off + 3u64] = dc.index_count
+            out[off + 4u64] = dc.first_instance
+            out[off + 5u64] = dc.instance_count
+            out[off + 6u64] = dc.base_vertex.to_u32()
+            out[off + 7u64] = dc.sort_key
+        }
+        n.to_u32()
+    }
+    res ?? 0u32
+}
+
+@export("crimson_anchor_count")
+pub fn crimson_anchor_count(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.fb.screen_anchors.len().to_u32() }) ?? 0u32
+}
+
+/// Copy projected 2D head anchors (`ScreenAnchor`, 8 f32 slots per anchor) for speech bubbles.
+/// Layout per anchor: [entity_id_f, visible_f, screen_x, screen_y, ndc_depth, talking_weight, color_rgba_f_bits_or_u32, archetype_f]
+/// Note: use `crimson_copy_anchors_raw` when exact `u32` bit patterns are needed.
+@export("crimson_copy_anchors")
+pub fn crimson_copy_anchors(handle: u64, mut out: [f32]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let src = inst.fb.screen_anchors.view_of()
+        let max_n = out.len() / 8u64
+        let n = if src.len() < max_n { src.len() } else { max_n }
+        for i in 0..n {
+            let a = src[i]
+            let off = i * 8u64
+            out[off] = a.entity_id.to_f32()
+            out[off + 1u64] = a.visible.to_f32()
+            out[off + 2u64] = a.screen_x
+            out[off + 3u64] = a.screen_y
+            out[off + 4u64] = a.ndc_depth
+            out[off + 5u64] = a.talking_weight
+            out[off + 6u64] = a.color_rgba.to_f32()
+            out[off + 7u64] = a.archetype.to_f32()
+        }
+        n.to_u32()
+    }
+    res ?? 0u32
+}
+
+/// Copy raw `ScreenAnchor` RGBA color u32 values alongside `crimson_copy_anchors`.
+@export("crimson_copy_anchor_colors")
+pub fn crimson_copy_anchor_colors(handle: u64, mut out: [u32]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let src = inst.fb.screen_anchors.view_of()
+        let n = if src.len() < out.len() { src.len() } else { out.len() }
+        for i in 0..n {
+            out[i] = src[i].color_rgba
+        }
+        n.to_u32()
+    }
+    res ?? 0u32
+}

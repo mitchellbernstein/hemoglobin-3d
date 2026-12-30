@@ -1,0 +1,983 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#3c6ba4" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='%23c81e3a'/%3E%3C/svg%3E" />
+  <title>Crimson3D — Blood + WebGPU Meadow</title>
+  <style>
+    :root {
+      --ink: #16191f;
+      --ink-muted: #525b68;
+      --ink-subtle: #788292;
+      --surface: rgba(255, 255, 255, 0.84);
+      --surface-strong: rgba(255, 255, 255, 0.92);
+      --surface-hover: rgba(255, 255, 255, 0.96);
+      --hairline: rgba(15, 23, 42, 0.09);
+      --shadow-pill: 0 12px 32px rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.06);
+      --shadow-bubble: 0 10px 26px rgba(15, 23, 42, 0.13), 0 1px 2px rgba(15, 23, 42, 0.05);
+      --crimson: #c81e3a;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, system-ui, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: linear-gradient(180deg, #2d5992 0%, #7da0ca 54%, #447232 100%);
+      font-family: var(--font-sans);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    #meadow-canvas {
+      display: block;
+      width: 100vw;
+      height: 100dvh;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: grab;
+      outline: none;
+    }
+
+    #meadow-canvas:active {
+      cursor: grabbing;
+    }
+
+    /* Overlay container sits cleanly above canvas without blocking drag/orbit */
+    .hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    /* Top bar: minimal brand badge + collapsible telemetry pill */
+    .top-bar {
+      position: absolute;
+      top: max(16px, env(safe-area-inset-top));
+      left: max(16px, env(safe-area-inset-left));
+      right: max(16px, env(safe-area-inset-right));
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      z-index: 12;
+    }
+
+    .brand-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 34px;
+      padding: 0 13px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.78);
+      border: 1px solid var(--hairline);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      pointer-events: auto;
+    }
+
+    .brand-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--crimson);
+      box-shadow: 0 0 0 2px rgba(200, 30, 58, 0.14);
+      flex-shrink: 0;
+    }
+
+    .brand-sub {
+      font-weight: 500;
+      color: var(--ink-subtle);
+      font-size: 12px;
+      letter-spacing: -0.005em;
+    }
+
+    /* Collapsible telemetry */
+    .telemetry {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
+      pointer-events: auto;
+    }
+
+    .telemetry-toggle {
+      appearance: none;
+      border: 1px solid var(--hairline);
+      background: var(--surface);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.09);
+      border-radius: 999px;
+      height: 34px;
+      padding: 0 11px 0 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink);
+      cursor: pointer;
+      transition: background 160ms var(--ease-out), transform 140ms var(--ease-out);
+    }
+
+    .telemetry-toggle:hover {
+      background: var(--surface-hover);
+    }
+
+    .telemetry-toggle:active {
+      transform: scale(0.98);
+    }
+
+    .telemetry-toggle:focus-visible {
+      outline: 2px solid var(--ink);
+      outline-offset: 2px;
+    }
+
+    .backend-dot {
+      width: 6.5px;
+      height: 6.5px;
+      border-radius: 50%;
+      background: #10b981;
+      flex-shrink: 0;
+    }
+
+    .backend-dot.webgl2 {
+      background: #2563eb;
+    }
+
+    .backend-badge {
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .telemetry-divider {
+      width: 1px;
+      height: 12px;
+      background: rgba(15, 23, 42, 0.14);
+    }
+
+    .fps-pill {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      min-width: 44px;
+      text-align: right;
+    }
+
+    .chevron {
+      width: 13px;
+      height: 13px;
+      color: var(--ink-subtle);
+      transition: transform 200ms var(--ease-out);
+      flex-shrink: 0;
+    }
+
+    .telemetry[data-open="true"] .chevron {
+      transform: rotate(180deg);
+    }
+
+    .telemetry-panel {
+      width: 232px;
+      padding: 12px 14px;
+      border-radius: 16px;
+      background: var(--surface-strong);
+      border: 1px solid var(--hairline);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: var(--shadow-pill);
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 7px 12px;
+      font-size: 12px;
+      opacity: 0;
+      transform: translateY(-6px) scale(0.98);
+      transform-origin: top right;
+      pointer-events: none;
+      transition: opacity 180ms var(--ease-out), transform 200ms var(--ease-out);
+    }
+
+    .telemetry[data-open="true"] .telemetry-panel {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+
+    .t-label {
+      color: var(--ink-muted);
+      font-weight: 450;
+    }
+
+    .t-val {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--ink);
+      text-align: right;
+    }
+
+    /* Projected speech bubbles anchored to Blood ScreenAnchor coordinates */
+    .bubble-layer {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    .speech-bubble {
+      position: absolute;
+      left: 0;
+      top: 0;
+      max-width: 212px;
+      padding: 8px 12px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.89);
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: var(--shadow-bubble);
+      color: var(--ink);
+      font-size: 12.5px;
+      line-height: 1.35;
+      letter-spacing: -0.01em;
+      text-align: left;
+      pointer-events: auto;
+      cursor: pointer;
+      will-change: transform, opacity;
+      transform-origin: center bottom;
+      opacity: 0;
+      transition: opacity 220ms var(--ease-out), box-shadow 200ms var(--ease-out);
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      appearance: none;
+      font-family: var(--font-sans);
+    }
+
+    .speech-bubble:hover {
+      background: rgba(255, 255, 255, 0.96);
+    }
+
+    .speech-bubble:focus-visible {
+      outline: 2px solid var(--ink);
+      outline-offset: 2px;
+    }
+
+    .speech-bubble::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      bottom: -5px;
+      width: 9px;
+      height: 9px;
+      background: inherit;
+      border-right: 1px solid rgba(15, 23, 42, 0.08);
+      border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+      transform: translateX(-50%) rotate(45deg);
+      border-bottom-right-radius: 2px;
+    }
+
+    .speech-bubble.is-active {
+      box-shadow: 0 14px 32px rgba(15, 23, 42, 0.16), 0 1px 2px rgba(15, 23, 42, 0.06);
+      z-index: 3;
+    }
+
+    .speech-bubble.is-quiet {
+      z-index: 1;
+    }
+
+    .bubble-dot {
+      width: 7.5px;
+      height: 7.5px;
+      border-radius: 50%;
+      margin-top: 4.5px;
+      flex-shrink: 0;
+      box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.06);
+    }
+
+    .bubble-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .bubble-name {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--ink-subtle);
+      letter-spacing: 0.005em;
+    }
+
+    .bubble-text {
+      color: var(--ink);
+      font-weight: 450;
+    }
+
+    /* Bottom onboarding pill */
+    .bottom-dock {
+      position: absolute;
+      left: 50%;
+      bottom: max(18px, env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 9px;
+      max-width: calc(100vw - 24px);
+      z-index: 11;
+    }
+
+    .orbit-hint {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.94);
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.34);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      letter-spacing: -0.005em;
+      transition: opacity 400ms var(--ease-out);
+      user-select: none;
+    }
+
+    .orbit-hint.is-hidden {
+      opacity: 0;
+    }
+
+    .onboarding-pill {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 7px 7px 7px 16px;
+      border-radius: 999px;
+      background: var(--surface-strong);
+      border: 1px solid var(--hairline);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: var(--shadow-pill);
+    }
+
+    .step-meta {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .step-dots {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    .step-dot {
+      appearance: none;
+      border: 0;
+      padding: 0;
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.20);
+      cursor: pointer;
+      transition: width 220ms var(--ease-out), background 180ms var(--ease-out);
+    }
+
+    .step-dot:hover {
+      background: rgba(15, 23, 42, 0.36);
+    }
+
+    .step-dot[aria-current="step"] {
+      width: 18px;
+      background: var(--ink);
+    }
+
+    .step-dot:focus-visible {
+      outline: 2px solid var(--ink);
+      outline-offset: 2px;
+    }
+
+    .step-caption {
+      font-size: 13px;
+      font-weight: 550;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .pill-divider {
+      width: 1px;
+      height: 20px;
+      background: rgba(15, 23, 42, 0.11);
+      flex-shrink: 0;
+    }
+
+    .pill-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid transparent;
+      height: 34px;
+      padding: 0 13px;
+      border-radius: 999px;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 550;
+      letter-spacing: -0.01em;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 150ms var(--ease-out), transform 120ms var(--ease-out), border-color 150ms var(--ease-out);
+    }
+
+    .btn:active {
+      transform: scale(0.97);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--ink);
+      outline-offset: 2px;
+    }
+
+    .btn-secondary {
+      background: rgba(15, 23, 42, 0.055);
+      color: var(--ink);
+      border-color: rgba(15, 23, 42, 0.06);
+    }
+
+    .btn-secondary:hover {
+      background: rgba(15, 23, 42, 0.095);
+    }
+
+    .btn-primary {
+      background: var(--ink);
+      color: #ffffff;
+      padding: 0 15px;
+    }
+
+    .btn-primary:hover {
+      background: #252a34;
+    }
+
+    .btn svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+    }
+
+    /* Loading veil & error banner */
+    .loading-veil {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 20;
+      pointer-events: none;
+      transition: opacity 320ms var(--ease-out);
+    }
+
+    .loading-veil.is-hidden {
+      opacity: 0;
+    }
+
+    .loading-chip {
+      padding: 9px 16px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.88);
+      border: 1px solid var(--hairline);
+      box-shadow: var(--shadow-pill);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .spinner {
+      width: 13px;
+      height: 13px;
+      border: 2px solid rgba(22, 25, 31, 0.16);
+      border-top-color: var(--ink);
+      border-radius: 50%;
+      animation: spin 750ms linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .error-banner {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      max-width: min(420px, calc(100vw - 32px));
+      padding: 18px 20px;
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid rgba(200, 30, 58, 0.22);
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.24);
+      z-index: 30;
+      display: none;
+    }
+
+    .error-banner.is-visible {
+      display: block;
+    }
+
+    .error-title {
+      margin: 0 0 6px;
+      font-size: 14px;
+      font-weight: 650;
+      color: var(--crimson);
+    }
+
+    .error-msg {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--ink-muted);
+      word-break: break-word;
+    }
+
+    @media (max-width: 680px) {
+      .brand-sub {
+        display: none;
+      }
+
+      .speech-bubble {
+        max-width: 158px;
+        font-size: 11.5px;
+        padding: 7px 10px;
+      }
+
+      .bottom-dock {
+        width: calc(100vw - 24px);
+        max-width: 390px;
+        bottom: max(12px, env(safe-area-inset-bottom));
+      }
+
+      .onboarding-pill {
+        width: 100%;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 12px;
+        border-radius: 22px;
+      }
+
+      .step-meta {
+        justify-content: space-between;
+      }
+
+      .pill-divider {
+        display: none;
+      }
+
+      .pill-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+
+      .btn {
+        height: 38px;
+        font-size: 13px;
+      }
+
+      .orbit-hint {
+        display: none;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .spinner {
+        animation: none;
+      }
+      .speech-bubble,
+      .telemetry-panel,
+      .step-dot,
+      .btn,
+      .orbit-hint,
+      .loading-veil {
+        transition: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="meadow-canvas" tabindex="0" aria-label="Interactive 3D Crimson3D meadow scene with glowing companions"></canvas>
+
+  <div class="hud">
+    <div class="top-bar">
+      <div class="brand-pill" aria-label="Crimson3D">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>Crimson3D</span>
+        <span class="brand-sub">Blood + WASM</span>
+      </div>
+
+      <div class="telemetry" id="telemetry" data-open="false">
+        <button
+          type="button"
+          class="telemetry-toggle"
+          id="telemetry-toggle"
+          aria-expanded="false"
+          aria-controls="telemetry-panel"
+          aria-label="Toggle performance telemetry"
+        >
+          <span class="backend-dot" id="backend-dot" aria-hidden="true"></span>
+          <span class="backend-badge" id="backend-badge">Loading</span>
+          <span class="telemetry-divider" aria-hidden="true"></span>
+          <span class="fps-pill" id="fps-inline">-- fps</span>
+          <svg class="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 6l4 4 4-4" />
+          </svg>
+        </button>
+
+        <div class="telemetry-panel" id="telemetry-panel" role="region" aria-label="Engine metrics">
+          <span class="t-label">Renderer</span><span class="t-val" id="stat-backend">--</span>
+          <span class="t-label">Frame rate</span><span class="t-val" id="stat-fps">-- fps</span>
+          <span class="t-label">Blood step</span><span class="t-val" id="stat-step">-- ms</span>
+          <span class="t-label">Grass visible</span><span class="t-val" id="stat-grass">--</span>
+          <span class="t-label">Wildflowers</span><span class="t-val" id="stat-flowers">--</span>
+          <span class="t-label">Draw calls</span><span class="t-val" id="stat-draws">--</span>
+          <span class="t-label">Triangles</span><span class="t-val" id="stat-tris">--</span>
+          <span class="t-label">crimson.wasm</span><span class="t-val" id="stat-wasm">51 KB gzip</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="bubble-layer" id="bubble-layer" aria-live="polite"></div>
+
+    <div class="bottom-dock">
+      <div class="orbit-hint" id="orbit-hint">Drag to orbit · Scroll to zoom · Tap a companion</div>
+      <div class="onboarding-pill" role="region" aria-label="Onboarding controls">
+        <div class="step-meta">
+          <div class="step-dots" role="tablist" aria-label="Onboarding steps">
+            <button type="button" class="step-dot" data-step="0" aria-current="step" aria-label="Step 1: Meet your companions"></button>
+            <button type="button" class="step-dot" data-step="1" aria-label="Step 2: They talk to each other"></button>
+            <button type="button" class="step-dot" data-step="2" aria-label="Step 3: Shaped in Blood + WASM"></button>
+            <button type="button" class="step-dot" data-step="3" aria-label="Step 4: Randomize any time"></button>
+          </div>
+          <span class="step-caption" id="step-caption">Meet your companions</span>
+        </div>
+
+        <span class="pill-divider" aria-hidden="true"></span>
+
+        <div class="pill-actions">
+          <button type="button" class="btn btn-secondary" id="randomize-btn">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.6" />
+              <circle cx="5.6" cy="5.6" r="0.8" fill="currentColor" stroke="none" />
+              <circle cx="10.4" cy="5.6" r="0.8" fill="currentColor" stroke="none" />
+              <circle cx="8" cy="8" r="0.8" fill="currentColor" stroke="none" />
+              <circle cx="5.6" cy="10.4" r="0.8" fill="currentColor" stroke="none" />
+              <circle cx="10.4" cy="10.4" r="0.8" fill="currentColor" stroke="none" />
+            </svg>
+            Randomize
+          </button>
+          <button type="button" class="btn btn-primary" id="continue-btn">Continue</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="loading-veil" id="loading-veil" aria-live="polite">
+    <div class="loading-chip">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>Loading Crimson3D…</span>
+    </div>
+  </div>
+
+  <div class="error-banner" id="error-banner" role="alert">
+    <h2 class="error-title">Could not start Crimson3D</h2>
+    <p class="error-msg" id="error-msg"></p>
+  </div>
+
+  <script type="module">
+    import { mountCrimsonDemo } from './crimson_web.js';
+
+    const ARCHETYPE_NAMES = ['Blob', 'Sprout', 'Droplet', 'Star', 'Cloud'];
+    const STEP_CAPTIONS = [
+      'Meet your companions',
+      'They talk to each other',
+      'Shaped in Blood + WASM',
+      'Randomize any time',
+    ];
+
+    const STEP_LINES = [
+      [
+        'Hey! Drag to look around.',
+        "Hi! I'm Sprout. Tap any of us to say hi.",
+        'Wait till you see the wildflowers sway.',
+      ],
+      [
+        'Nice breeze coming over the ridge.',
+        'Want to race to those distant hills?',
+        "Always! I'll light the way.",
+      ],
+      [
+        'Zero-allocation frames, compiled in Blood.',
+        'Over 13k grass blades culled on CPU.',
+        'Shipping in a 51 KB gzip module.',
+      ],
+      [
+        'New palette? Click Randomize.',
+        'Five procedural shapes, endless moods.',
+        'Same engine powers native Metal too.',
+      ],
+    ];
+
+    const TAP_LINES = [
+      ['Ooh, that tickles!', 'Still glowing strong!', 'Lovely day in the meadow.'],
+      ['You rang?', 'Listening right here!', 'Feeling extra bright today!'],
+      ['Splash! Ready to chat.', 'Did you spot the daisies?', 'Want to shuffle our looks?'],
+    ];
+
+    const canvas = document.getElementById('meadow-canvas');
+    const bubbleLayer = document.getElementById('bubble-layer');
+    const loadingVeil = document.getElementById('loading-veil');
+    const errorBanner = document.getElementById('error-banner');
+    const errorMsg = document.getElementById('error-msg');
+    const orbitHint = document.getElementById('orbit-hint');
+
+    const telemetry = document.getElementById('telemetry');
+    const telemetryToggle = document.getElementById('telemetry-toggle');
+    const backendDot = document.getElementById('backend-dot');
+    const backendBadge = document.getElementById('backend-badge');
+    const fpsInline = document.getElementById('fps-inline');
+    const statBackend = document.getElementById('stat-backend');
+    const statFps = document.getElementById('stat-fps');
+    const statStep = document.getElementById('stat-step');
+    const statGrass = document.getElementById('stat-grass');
+    const statFlowers = document.getElementById('stat-flowers');
+    const statDraws = document.getElementById('stat-draws');
+    const statTris = document.getElementById('stat-tris');
+    const statWasm = document.getElementById('stat-wasm');
+
+    const stepDots = Array.from(document.querySelectorAll('.step-dot'));
+    const stepCaption = document.getElementById('step-caption');
+    const randomizeBtn = document.getElementById('randomize-btn');
+    const continueBtn = document.getElementById('continue-btn');
+
+    const bubbles = new Map();
+    const tapCounts = [0, 0, 0];
+    const customLines = [null, null, null];
+    let currentStep = 0;
+    let demo = null;
+    let interacted = false;
+
+    const markInteracted = () => {
+      if (!interacted) {
+        interacted = true;
+        orbitHint.classList.add('is-hidden');
+      }
+    };
+
+    canvas.addEventListener('pointerdown', markInteracted, { once: true });
+    canvas.addEventListener('wheel', markInteracted, { once: true, passive: true });
+
+    telemetryToggle.addEventListener('click', () => {
+      const open = telemetry.dataset.open === 'true';
+      telemetry.dataset.open = open ? 'false' : 'true';
+      telemetryToggle.setAttribute('aria-expanded', open ? 'false' : 'true');
+    });
+
+    const getOrCreateBubble = (entityId) => {
+      if (bubbles.has(entityId)) return bubbles.get(entityId);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'speech-bubble';
+      btn.setAttribute('aria-label', 'Tap companion to talk');
+
+      const dot = document.createElement('span');
+      dot.className = 'bubble-dot';
+
+      const copy = document.createElement('span');
+      copy.className = 'bubble-copy';
+
+      const name = document.createElement('span');
+      name.className = 'bubble-name';
+
+      const text = document.createElement('span');
+      text.className = 'bubble-text';
+
+      copy.append(name, text);
+      btn.append(dot, copy);
+      btn.addEventListener('click', () => {
+        markInteracted();
+        if (demo) demo.triggerTalk(entityId);
+      });
+      bubbleLayer.appendChild(btn);
+
+      const entry = { el: btn, dot, name, text, lastText: '', lastName: '', lastColor: '' };
+      bubbles.set(entityId, entry);
+      return entry;
+    };
+
+    const syncStepUi = (step) => {
+      currentStep = step;
+      stepCaption.textContent = STEP_CAPTIONS[step] || STEP_CAPTIONS[0];
+      continueBtn.textContent = step === 3 ? 'Start over' : 'Continue';
+      for (const dot of stepDots) {
+        const idx = Number(dot.dataset.step);
+        if (idx === step) {
+          dot.setAttribute('aria-current', 'step');
+        } else {
+          dot.removeAttribute('aria-current');
+        }
+      }
+    };
+
+    stepDots.forEach((dot) => {
+      dot.addEventListener('click', () => {
+        markInteracted();
+        customLines.fill(null);
+        const step = Number(dot.dataset.step);
+        if (demo) demo.setStep(step);
+      });
+    });
+
+    randomizeBtn.addEventListener('click', () => {
+      markInteracted();
+      customLines.fill(null);
+      if (demo) demo.randomize();
+    });
+
+    continueBtn.addEventListener('click', () => {
+      markInteracted();
+      customLines.fill(null);
+      if (demo) demo.setStep((currentStep + 1) % 4);
+    });
+
+    const formatNumber = (n) => Math.round(n).toLocaleString('en-US');
+
+    const updateBubbles = ({ anchors, step }) => {
+      const vw = canvas.clientWidth || window.innerWidth;
+      const vh = canvas.clientHeight || window.innerHeight;
+      const padX = vw < 680 ? 84 : 114;
+      const showAll = step === 1 || step === 2;
+
+      for (const a of anchors) {
+        const b = getOrCreateBubble(a.entityId);
+        const archName = ARCHETYPE_NAMES[a.archetype % ARCHETYPE_NAMES.length] || 'Companion';
+        const linePool = STEP_LINES[step] || STEP_LINES[0];
+        const msg = customLines[a.entityId] || linePool[a.entityId % linePool.length];
+
+        if (b.lastName !== archName) {
+          b.name.textContent = archName;
+          b.lastName = archName;
+        }
+        if (b.lastText !== msg) {
+          b.text.textContent = msg;
+          b.lastText = msg;
+        }
+        if (b.lastColor !== a.colorCss) {
+          b.dot.style.backgroundColor = a.colorCss;
+          b.lastColor = a.colorCss;
+        }
+
+        const isActive = a.talkingWeight > 0.28;
+        const visible = a.visible && (showAll || isActive);
+
+        b.el.classList.toggle('is-active', isActive);
+        b.el.classList.toggle('is-quiet', !isActive);
+
+        const x = Math.max(padX, Math.min(vw - padX, a.screenX));
+        const lift = isActive ? 22 : 16;
+        const y = Math.max(96, Math.min(vh - 150, a.screenY - lift));
+        const scale = isActive ? 1.0 : 0.92;
+        const targetOpacity = visible ? (isActive ? 1 : 0.84) : 0;
+
+        b.el.style.opacity = String(targetOpacity);
+        b.el.style.pointerEvents = visible ? 'auto' : 'none';
+        b.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -100%) scale(${scale})`;
+      }
+    };
+
+    const showError = (message) => {
+      loadingVeil.classList.add('is-hidden');
+      errorMsg.textContent = message;
+      errorBanner.classList.add('is-visible');
+      backendBadge.textContent = 'Offline';
+    };
+
+    mountCrimsonDemo(canvas, {
+      onReady: ({ backend, backendLabel, wasmGzipBytes, wasmRawBytes }) => {
+        loadingVeil.classList.add('is-hidden');
+        backendBadge.textContent = backendLabel;
+        statBackend.textContent = backendLabel;
+        backendDot.classList.toggle('webgl2', backend === 'webgl2');
+        const gzKb = Math.round(wasmGzipBytes / 1024);
+        const rawKb = Math.round(wasmRawBytes / 1024);
+        statWasm.textContent = `${gzKb} KB gzip`;
+        statWasm.title = `${rawKb} KB uncompressed (${wasmRawBytes.toLocaleString('en-US')} bytes)`;
+        syncStepUi(0);
+      },
+      onFrame: updateBubbles,
+      onStepChange: syncStepUi,
+      onAvatarTalk: (idx) => {
+        const i = idx % TAP_LINES.length;
+        const pool = TAP_LINES[i];
+        customLines[idx] = pool[tapCounts[i] % pool.length];
+        tapCounts[i] += 1;
+      },
+      onRandomize: () => {
+        customLines.fill(null);
+      },
+      onStats: (s) => {
+        const fps = Math.round(s.fps);
+        fpsInline.textContent = `${fps} fps`;
+        statFps.textContent = `${fps} fps`;
+        statStep.textContent = `${s.stepMs.toFixed(2)} ms`;
+        statGrass.textContent = formatNumber(s.grassVisible);
+        statFlowers.textContent = formatNumber(s.flowerVisible);
+        statDraws.textContent = String(s.drawCalls);
+        statTris.textContent = s.triangleCount >= 1000
+          ? `${(s.triangleCount / 1000).toFixed(1)}k`
+          : String(s.triangleCount);
+      },
+      onError: showError,
+    }).then((instance) => {
+      demo = instance;
+    }).catch((err) => {
+      console.error('Crimson3D failed to initialize:', err);
+    });
+  </script>
+</body>
+</html>

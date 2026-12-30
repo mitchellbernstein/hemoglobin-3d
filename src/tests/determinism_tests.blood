@@ -1,0 +1,62 @@
+/// Determinism, avatar randomizer, and software rasterizer PNG output tests.
+namespace crimson
+
+test "identical seeds and timesteps yield identical frame state" {
+    let s1 = scene_new(640u32, 360u32, 2026u64, 256u32, 32u32)
+    let fb1 = frame_buffers_new(s1.grass_data.len().to_u32(), s1.avatars.len().to_u32())
+    let s2 = scene_new(640u32, 360u32, 2026u64, 256u32, 32u32)
+    let fb2 = frame_buffers_new(s2.grass_data.len().to_u32(), s2.avatars.len().to_u32())
+
+    for _ in 0..15u64 {
+        scene_step(mut s1, 1.0f32 / 60.0f32)
+        scene_step(mut s2, 1.0f32 / 60.0f32)
+    }
+    compile_frame(s1, mut fb1)
+    compile_frame(s2, mut fb2)
+
+    assert fb1.stats.grass_visible == fb2.stats.grass_visible
+    assert fb1.stats.flower_visible == fb2.stats.flower_visible
+    assert fb1.stats.draw_calls == fb2.stats.draw_calls
+    assert fb1.stats.triangle_count == fb2.stats.triangle_count
+    assert f4_x(fb1.uniforms.camera_pos_time) == f4_x(fb2.uniforms.camera_pos_time)
+    assert f4_w(fb1.uniforms.camera_pos_time) == f4_w(fb2.uniforms.camera_pos_time)
+}
+
+test "avatar randomization is deterministic and varies across seeds" {
+    let s1 = scene_new(640u32, 360u32, 42u64, 64u32, 16u32)
+    let s2 = scene_new(640u32, 360u32, 42u64, 64u32, 16u32)
+    scene_randomize_avatars(mut s1, 777u64)
+    scene_randomize_avatars(mut s2, 777u64)
+    assert s1.avatars[0].archetype == s2.avatars[0].archetype
+    assert s1.avatars[1].glow_r == s2.avatars[1].glow_r
+
+    scene_randomize_avatars(mut s2, 888u64)
+    let diff = s1.avatars[0].archetype != s2.avatars[0].archetype
+        || s1.avatars[0].glow_r != s2.avatars[0].glow_r
+        || s1.avatars[1].archetype != s2.avatars[1].archetype
+    assert diff
+}
+
+test "software rasterizer produces valid PNG signature bytes" {
+    let scene = scene_new(160u32, 90u32, 42u64, 256u32, 32u32)
+    let fb = frame_buffers_new(scene.grass_data.len().to_u32(), scene.avatars.len().to_u32())
+    scene_step(mut scene, 0.25f32)
+    compile_frame(scene, mut fb)
+    let img = render_meadow_image(scene, fb)
+    assert img.w == 160u32 && img.h == 90u32
+    assert img.pixels.len() == (160u64 * 90u64 * 4u64)
+
+    let encoded: Result<Vec<u8>, image.Error> = try {
+        Result.Ok(image.png_encode(img)?)
+    } catch {
+        e => Result.Err(e)
+    }
+    match encoded {
+        .Ok(bytes) => {
+            assert bytes.len() > 100u64
+            // PNG magic header: 89 50 4E 47 0D 0A 1A 0A
+            assert bytes[0] == 0x89u8 && bytes[1] == 0x50u8 && bytes[2] == 0x4Eu8 && bytes[3] == 0x47u8
+        }
+        .Err(_) => assert false
+    }
+}

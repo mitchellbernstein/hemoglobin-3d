@@ -1,0 +1,217 @@
+/// Crimson3D CLI: offline rendering, avatar gallery generation, ABI codegen, and release benchmarks.
+namespace crimson
+
+priv fn run_bench_tier(label: str, grass_count: u32, flower_count: u32, frames: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let scene = scene_new(1280u32, 720u32, 2026u64, grass_count, flower_count)
+    let total_g = scene.grass_data.len().to_u32()
+    let fb = frame_buffers_new(total_g, scene.avatars.len().to_u32())
+
+    // Warm up 10 frames before timing.
+    for _ in 0..10u64 {
+        scene_step(mut scene, 1.0f32 / 60.0f32)
+        compile_frame(scene, mut fb)
+    }
+
+    let step_samples = Vec.with_capacity<u64>(frames)
+    let compile_samples = Vec.with_capacity<u64>(frames)
+    let total_samples = Vec.with_capacity<u64>(frames)
+    let total_ns: u64 = 0u64
+    let step_sum_ns: u64 = 0u64
+    let comp_sum_ns: u64 = 0u64
+
+    for f in 0..frames {
+        // Gentle orbit sway across frames to exercise culling dynamically.
+        if f % 60u64 == 0u64 {
+            let step_idx = ((f / 60u64) % 4u64).to_u32()
+            scene_set_onboarding_step(mut scene, step_idx)
+        }
+        let t0 = std.time.Timer.start()
+        scene_step(mut scene, 1.0f32 / 60.0f32)
+        let s_ns = t0.elapsed_ns()
+
+        let t1 = std.time.Timer.start()
+        compile_frame(scene, mut fb)
+        let c_ns = t1.elapsed_ns()
+
+        let tot = s_ns + c_ns
+        step_samples.push(s_ns)
+        compile_samples.push(c_ns)
+        total_samples.push(tot)
+        step_sum_ns = step_sum_ns + s_ns
+        comp_sum_ns = comp_sum_ns + c_ns
+        total_ns = total_ns + tot
+    }
+
+    total_samples.sort()
+    step_samples.sort()
+    compile_samples.sort()
+    let p99_idx = std.num.min((frames * 99u64) / 100u64, frames - 1u64)
+    let mean_step_us = step_sum_ns.to_f64() / (frames.to_f64() * 1000.0)
+    let mean_comp_us = comp_sum_ns.to_f64() / (frames.to_f64() * 1000.0)
+    let mean_tot_us = total_ns.to_f64() / (frames.to_f64() * 1000.0)
+    let p99_tot_us = total_samples[p99_idx].to_f64() / 1000.0
+    let fps_cap = if mean_tot_us > 0.0 { 1000000.0 / mean_tot_us } else { 0.0 }
+
+    let st = fb.stats
+    std.sys.Stdio.eprintln(
+        "${label}: grass_total=${st.grass_total} grass_vis=${st.grass_visible} flowers_vis=${st.flower_visible} tris=${st.triangle_count} draws=${st.draw_calls} | mean_step=${mean_step_us}us mean_compile=${mean_comp_us}us mean_total=${mean_tot_us}us p99=${p99_tot_us}us | max_cpu_fps=${fps_cap}",
+    )
+}
+
+priv fn ensure_parent_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let parent = std.path.parent(path)?
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent)?
+        }
+    } catch {
+        _ => {}
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let cmd = if args.len() > 0u64 { args[0].clone() } else { "help" }
+        match cmd {
+            "codegen" => {
+                let out_dir: str = "generated"
+                let i: u64 = 1u64
+                while i + 1u64 < args.len() {
+                    if args[i] == "--out-dir" {
+                        out_dir = args[i + 1u64].clone()
+                        i = i + 2u64
+                    } else {
+                        i = i + 1u64
+                    }
+                }
+                let ok: bool = try {
+                    write_codegen_files(out_dir)?
+                    true
+                } catch {
+                    e => {
+                        std.sys.Stdio.eprintln("codegen failed: ${e}")
+                        false
+                    }
+                }
+                if ok {
+                    std.sys.Stdio.eprintln("codegen: wrote crimson_types.{h,metal,wgsl} to ${out_dir}")
+                    0u8
+                } else {
+                    1u8
+                }
+            }
+            "render" => {
+                let out_path: str = "docs/assets/meadow_hero.png"
+                let width: u32 = 1280u32
+                let height: u32 = 720u32
+                let step: u32 = 0u32
+                let sim_time: f32 = 1.25f32
+                let i: u64 = 1u64
+                while i + 1u64 < args.len() {
+                    let flag = args[i].clone()
+                    let val = args[i + 1u64].clone()
+                    if flag == "--out" {
+                        out_path = val
+                    } else if flag == "--width" {
+                        width = (std.num.parse_u64(val) ?? 1280u64).to_u32()
+                    } else if flag == "--height" {
+                        height = (std.num.parse_u64(val) ?? 720u64).to_u32()
+                    } else if flag == "--step" {
+                        step = (std.num.parse_u64(val) ?? 0u64).to_u32()
+                    } else if flag == "--time" {
+                        sim_time = (std.num.parse_f64(val) ?? 1.25).to_f32()
+                    }
+                    i = i + 2u64
+                }
+                let scene = scene_new(width, height, 42u64, 12000u32, 1800u32)
+                scene_set_onboarding_step(mut scene, step)
+                let dt = 1.0f32 / 60.0f32
+                let steps = ((sim_time / dt).to_u64())
+                for _ in 0..steps {
+                    scene_step(mut scene, dt)
+                }
+                let fb = frame_buffers_new(scene.grass_data.len().to_u32(), scene.avatars.len().to_u32())
+                compile_frame(scene, mut fb)
+                let img = render_meadow_image(scene, fb)
+                let ok: bool = try {
+                    ensure_parent_dir(out_path)?
+                    write_image_png(img, out_path)?
+                    true
+                } catch {
+                    image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                        std.sys.Stdio.eprintln("render failed: image encode error")
+                        false
+                    }
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("render failed: IO error")
+                        false
+                    }
+                }
+                if ok {
+                    std.sys.Stdio.eprintln("render: wrote ${out_path} (${width}x${height}, grass_vis=${fb.stats.grass_visible}, flower_vis=${fb.stats.flower_visible})")
+                    0u8
+                } else {
+                    1u8
+                }
+            }
+            "avatar-grid" => {
+                let out_path: str = "docs/assets/avatar_grid.png"
+                let width: u32 = 1280u32
+                let height: u32 = 720u32
+                let seed: u64 = 1337u64
+                let i: u64 = 1u64
+                while i + 1u64 < args.len() {
+                    let flag = args[i].clone()
+                    let val = args[i + 1u64].clone()
+                    if flag == "--out" {
+                        out_path = val
+                    } else if flag == "--width" {
+                        width = (std.num.parse_u64(val) ?? 1280u64).to_u32()
+                    } else if flag == "--height" {
+                        height = (std.num.parse_u64(val) ?? 720u64).to_u32()
+                    } else if flag == "--seed" {
+                        seed = std.num.parse_u64(val) ?? 1337u64
+                    }
+                    i = i + 2u64
+                }
+                let img = render_avatar_grid_image(seed, width, height)
+                let ok: bool = try {
+                    ensure_parent_dir(out_path)?
+                    write_image_png(img, out_path)?
+                    true
+                } catch {
+                    image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                        std.sys.Stdio.eprintln("avatar-grid failed: image encode error")
+                        false
+                    }
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("avatar-grid failed: IO error")
+                        false
+                    }
+                }
+                if ok {
+                    std.sys.Stdio.eprintln("avatar-grid: wrote ${out_path} (${width}x${height}, seed=${seed})")
+                    0u8
+                } else {
+                    1u8
+                }
+            }
+            "bench" => {
+                std.sys.Stdio.eprintln("=== Crimson3D CPU Frame Benchmark (release, zero heap allocs/frame) ===")
+                run_bench_tier("12k meadow", 12000u32, 1800u32, 300u64)
+                run_bench_tier("50k dense ", 50000u32, 6000u32, 200u64)
+                run_bench_tier("100k stress", 100000u32, 12000u32, 120u64)
+                0u8
+            }
+            _ => {
+                std.sys.Stdio.eprintln("Usage: crimson <codegen|render|avatar-grid|bench> [options]")
+                std.sys.Stdio.eprintln("  codegen [--out-dir generated]")
+                std.sys.Stdio.eprintln("  render [--out PATH] [--width W] [--height H] [--step N] [--time T]")
+                std.sys.Stdio.eprintln("  avatar-grid [--out PATH] [--width W] [--height H] [--seed S]")
+                std.sys.Stdio.eprintln("  bench")
+                0u8
+            }
+        }
+    }
+}

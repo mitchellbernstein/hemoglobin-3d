@@ -1,0 +1,35 @@
+/// End-to-end GPU command encoding verification under Blood's `gpu.Gpu.Sim` layer.
+namespace crimson
+
+priv fn run_sim_frame(scene: Scene, fb: FrameBuffers) -> (u32, bool) needs { gpu.Gpu, gpu.SimGpuTape } fails { gpu.Error } {
+    let .Some(ring) = gpu.FrameRing.new(3u32, 4096u64) else {
+        return (0u32, false)
+    }
+    let leases = gpu.LeaseTracker.new(1u64, 16u64, 8u64, 32u64)
+    let (fence, draws) = encode_gpu_frame(scene, fb, mut ring, mut leases)?
+    gpu.Gpu.wait_fence(fence)?
+    let done = gpu.Gpu.poll_fence(fence)
+    (draws, done)
+}
+
+test "encode_gpu_frame issues all draws and leaks zero linear GPU handles" {
+    let scene = scene_new(1280u32, 720u32, 42u64, 512u32, 64u32)
+    let fb = frame_buffers_new(scene.grass_data.len().to_u32(), scene.avatars.len().to_u32())
+    compile_frame(scene, mut fb)
+    let expected_draws = fb.stats.draw_calls
+
+    provide { gpu.Gpu.Sim } {
+        let res: Result<(u32, bool), gpu.Error> = try {
+            Result.Ok(run_sim_frame(scene, fb)?)
+        } catch {
+            e => Result.Err(e)
+        }
+        assert res == Result.Ok((expected_draws, true))
+        assert gpu.SimGpuTape.live_buffers() == 0u64
+        assert gpu.SimGpuTape.live_textures() == 0u64
+        assert gpu.SimGpuTape.live_shaders() == 0u64
+        assert gpu.SimGpuTape.live_pipelines() == 0u64
+        assert gpu.SimGpuTape.live_bind_groups() == 0u64
+        assert gpu.SimGpuTape.op_count() >= 10u64
+    }
+}

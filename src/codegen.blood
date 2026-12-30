@@ -1,0 +1,64 @@
+/// Emits C11, Metal Shading Language, and WGSL struct declarations directly from Blood's
+/// `@derive(abi.C, abi.Metal, abi.Wgsl)` metadata so host shaders cannot drift from the engine.
+namespace crimson
+
+/// Generate the C11 header text (`crimson_types.h`).
+pub fn emit_c_types_header() -> str {
+    let decls: Vec<str> = Vec.new<str>()
+    decls.push(abi.C.c_decl(Option<Vertex3D>.None))
+    decls.push(abi.C.c_decl(Option<MeshInstance>.None))
+    decls.push(abi.C.c_decl(Option<GrassInstance>.None))
+    decls.push(abi.C.c_decl(Option<PointLight>.None))
+    decls.push(abi.C.c_decl(Option<FrameUniforms>.None))
+    decls.push(abi.C.c_decl(Option<DrawCommand>.None))
+    decls.push(abi.C.c_decl(Option<ScreenAnchor>.None))
+    decls.push(abi.C.c_decl(Option<EngineStats>.None))
+    let header = abi.c_header("CRIMSON_TYPES_H", decls)
+    header.push("\n// Pipeline kind tags\n")
+    header.push("#define CRIMSON_PIPE_SKY 0u\n")
+    header.push("#define CRIMSON_PIPE_TERRAIN 1u\n")
+    header.push("#define CRIMSON_PIPE_GRASS_INSTANCED 2u\n")
+    header.push("#define CRIMSON_PIPE_CHARACTER_OPAQUE 3u\n")
+    header.push("#define CRIMSON_PIPE_CHARACTER_GLOW 4u\n")
+    header.push("#define CRIMSON_PIPE_DISTANT_HILLS 5u\n")
+    header
+}
+
+/// Generate the Metal Shading Language struct header (`crimson_types.metal`).
+pub fn emit_metal_types_header() -> str {
+    let decls: Vec<str> = Vec.new<str>()
+    decls.push(abi.Metal.metal_decl(Option<Vertex3D>.None))
+    decls.push(abi.Metal.metal_decl(Option<MeshInstance>.None))
+    decls.push(abi.Metal.metal_decl(Option<GrassInstance>.None))
+    decls.push(abi.Metal.metal_decl(Option<PointLight>.None))
+    decls.push(abi.Metal.metal_decl(Option<FrameUniforms>.None))
+    decls.push(abi.Metal.metal_decl(Option<DrawCommand>.None))
+    decls.push(abi.Metal.metal_decl(Option<ScreenAnchor>.None))
+    decls.push(abi.Metal.metal_decl(Option<EngineStats>.None))
+    abi.metal_header(decls)
+}
+
+/// Generate the WGSL struct definitions header (`crimson_types.wgsl`).
+pub fn emit_wgsl_types_header() -> str {
+    let decls: Vec<str> = Vec.new<str>()
+    decls.push(abi.Wgsl.wgsl_decl(Option<Vertex3D>.None))
+    decls.push(abi.Wgsl.wgsl_decl(Option<MeshInstance>.None))
+    decls.push(abi.Wgsl.wgsl_decl(Option<GrassInstance>.None))
+    decls.push(abi.Wgsl.wgsl_decl(Option<PointLight>.None))
+    decls.push(abi.Wgsl.wgsl_decl(Option<FrameUniforms>.None))
+    decls.push(abi.Wgsl.wgsl_decl(Option<DrawCommand>.None))
+    decls.push(abi.Wgsl.wgsl_decl(Option<ScreenAnchor>.None))
+    decls.push(abi.Wgsl.wgsl_decl(Option<EngineStats>.None))
+    abi.wgsl_header(decls)
+}
+
+/// Write `crimson_types.h`, `crimson_types.metal`, and `crimson_types.wgsl` into `out_dir`.
+pub fn write_codegen_files(out_dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(out_dir)?
+    let c_path = std.path.join(out_dir, "crimson_types.h")
+    let m_path = std.path.join(out_dir, "crimson_types.metal")
+    let w_path = std.path.join(out_dir, "crimson_types.wgsl")
+    std.sys.write_text(c_path, emit_c_types_header())?
+    std.sys.write_text(m_path, emit_metal_types_header())?
+    std.sys.write_text(w_path, emit_wgsl_types_header())?
+}

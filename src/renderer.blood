@@ -1,0 +1,473 @@
+/// Zero-allocation frame compiler and typestate `pkg/gpu` command encoder.
+///
+/// `FrameBuffers` pre-allocates all per-frame output vectors once at startup. Every call to
+/// `compile_frame` clears and refills those buffers in place, verified with
+/// `@budget(max_heap_allocs: 0)` in `src/tests/zero_alloc_tests.blood`.
+namespace crimson
+
+/// Reusable per-frame staging buffers shared by the Metal, WebGPU, WebGL2, and software backends.
+pub struct FrameBuffers {
+    pub uniforms: FrameUniforms
+    pub stats: EngineStats
+    pub mesh_instances: Vec<MeshInstance>
+    pub grass_instances: Vec<GrassInstance>
+    pub point_lights: Vec<PointLight>
+    pub draw_commands: Vec<DrawCommand>
+    pub screen_anchors: Vec<ScreenAnchor>
+    pub sort_keys: Vec<u32>
+}
+
+/// Pre-allocate reusable staging buffers for a given maximum instance budget.
+pub fn frame_buffers_new(max_grass_and_flowers: u32, max_entities: u32) -> FrameBuffers {
+    let u_zero = f4(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let uniforms = FrameUniforms {
+        vp_col0: u_zero, vp_col1: u_zero, vp_col2: u_zero, vp_col3: u_zero,
+        inv_vp_col0: u_zero, inv_vp_col1: u_zero, inv_vp_col2: u_zero, inv_vp_col3: u_zero,
+        camera_pos_time: u_zero,
+        sun_dir_intensity: u_zero,
+        sky_zenith_fog: u_zero,
+        sky_horizon_bloom: u_zero,
+        ground_ambient_exposure: u_zero,
+        viewport_wind: u_zero,
+        fog_color_near: u_zero,
+        bloom_tint_far: u_zero,
+    }
+    FrameBuffers {
+        uniforms,
+        stats: stats_zero(),
+        mesh_instances: Vec.with_capacity<MeshInstance>(max_entities.to_u64() + 4u64),
+        grass_instances: Vec.with_capacity<GrassInstance>(max_grass_and_flowers.to_u64()),
+        point_lights: Vec.with_capacity<PointLight>(16u64),
+        draw_commands: Vec.with_capacity<DrawCommand>(64u64),
+        screen_anchors: Vec.with_capacity<ScreenAnchor>(16u64),
+        sort_keys: Vec.with_capacity<u32>(max_entities.to_u64() + 4u64),
+    }
+}
+
+/// Project a world-space point into viewport coordinates `[0..w, 0..h]`.
+/// Returns `(visible, sx, sy, ndc_z)`.
+pub fn project_world_point(vp: math.Mat4, p: math.Vec3, width: u32, height: u32) -> (bool, f32, f32, f32) {
+    let clip = vp.mul_vec4(p.extend(1.0f32))
+    if clip.w <= 1.0e-5f32 {
+        return (false, 0.0f32, 0.0f32, 2.0f32)
+    }
+    let inv_w = 1.0f32 / clip.w
+    let nx = clip.x * inv_w
+    let ny = clip.y * inv_w
+    let nz = clip.z * inv_w
+    let vis = nx >= -1.05f32 && nx <= 1.05f32 && ny >= -1.05f32 && ny <= 1.05f32 && nz >= 0.0f32 && nz <= 1.0f32
+    let sx = (nx * 0.5f32 + 0.5f32) * width.to_f32()
+    let sy = (0.5f32 - ny * 0.5f32) * height.to_f32()
+    (vis, sx, sy, nz)
+}
+
+/// Build an identity `MeshInstance` with default material values.
+@inline
+priv fn push_world_mesh(
+    mut fb: FrameBuffers,
+    albedo_r: f32, albedo_g: f32, albedo_b: f32, roughness: f32,
+    em_r: f32, em_g: f32, em_b: f32, metallic: f32,
+    glow_radius: f32, fresnel_pow: f32, squash_y: f32, entity_id: u32,
+    model: math.Mat4,
+) {
+    fb.mesh_instances.push(MeshInstance {
+        model_col0: vec4_to_f4(model.x_axis),
+        model_col1: vec4_to_f4(model.y_axis),
+        model_col2: vec4_to_f4(model.z_axis),
+        model_col3: vec4_to_f4(model.w_axis),
+        albedo_roughness: f4(albedo_r, albedo_g, albedo_b, roughness),
+        emissive_metallic: f4(em_r, em_g, em_b, metallic),
+        params: f4(glow_radius, fresnel_pow, squash_y, entity_id.to_f32()),
+    })
+}
+
+/// Build the world AABB of an avatar from its current animated position and scale.
+@inline
+priv fn avatar_world_aabb(av: CharacterAvatar) -> math.Aabb {
+    let r = 0.65f32 * av.scale
+    let h = 1.25f32 * av.scale
+    math.Aabb.new(
+        math.Vec3.new(av.base_x - r, av.current_y - 0.1f32, av.base_z - r),
+        math.Vec3.new(av.base_x + r, av.current_y + h, av.base_z + r),
+    )
+}
+
+/// Build the squash-and-stretch column-major world matrix for an avatar.
+@inline
+pub fn avatar_world_matrix(av: CharacterAvatar) -> math.Mat4 {
+    let sy = av.scale * av.current_squash
+    let inv_s = 1.0f32 / sqrt_pos(av.current_squash)
+    let sxz = av.scale * inv_s
+    let rot = math.Quat.from_rotation_y(av.current_yaw)
+    math.Mat4.from_scale_rotation_translation(
+        math.Vec3.new(sxz, sy, sxz),
+        rot,
+        math.Vec3.new(av.base_x, av.current_y, av.base_z),
+    )
+}
+
+/// Compile one complete frame from `scene` into pre-allocated `fb` with ZERO heap allocations.
+pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
+    fb.mesh_instances.clear()
+    fb.grass_instances.clear()
+    fb.point_lights.clear()
+    fb.draw_commands.clear()
+    fb.screen_anchors.clear()
+    fb.sort_keys.clear()
+
+    let vp = camera_view_proj(scene.camera)
+    let inv_vp = vp.try_inverse() ?? math.Mat4.IDENTITY
+    let eye = camera_eye(scene.camera)
+    let sun_dir = math.Vec3.new(0.42f32, 0.72f32, 0.55f32).normalize_or_zero()
+    let frustum = frustum_from_view_proj(vp)
+
+    let light_count = scene.avatars.len().to_u32()
+    fb.uniforms = FrameUniforms {
+        vp_col0: vec4_to_f4(vp.x_axis),
+        vp_col1: vec4_to_f4(vp.y_axis),
+        vp_col2: vec4_to_f4(vp.z_axis),
+        vp_col3: vec4_to_f4(vp.w_axis),
+        inv_vp_col0: vec4_to_f4(inv_vp.x_axis),
+        inv_vp_col1: vec4_to_f4(inv_vp.y_axis),
+        inv_vp_col2: vec4_to_f4(inv_vp.z_axis),
+        inv_vp_col3: vec4_to_f4(inv_vp.w_axis),
+        camera_pos_time: f4(eye.x, eye.y, eye.z, scene.time_sec),
+        sun_dir_intensity: f4(sun_dir.x, sun_dir.y, sun_dir.z, 1.45f32),
+        // Crisp azure sky zenith -> misty pastel blue-white horizon.
+        sky_zenith_fog: f4(0.18f32, 0.36f32, 0.72f32, 0.019f32),
+        sky_horizon_bloom: f4(0.56f32, 0.70f32, 0.88f32, 0.58f32),
+        ground_ambient_exposure: f4(0.14f32, 0.22f32, 0.16f32, 1.08f32),
+        viewport_wind: f4(scene.viewport_w.to_f32(), scene.viewport_h.to_f32(), scene.wind_strength, light_count.to_f32()),
+        fog_color_near: f4(0.52f32, 0.66f32, 0.82f32, scene.camera.z_near),
+        bloom_tint_far: f4(1.0f32, 1.0f32, 1.0f32, scene.camera.z_far),
+    }
+
+    let total_triangles: u32 = 0u32
+    let total_entities: u32 = 2u32 + light_count
+    let visible_entities: u32 = 0u32
+    let culled_entities: u32 = 0u32
+
+    // Pass 0: Atmospheric Sky (fullscreen triangle in GPU shader).
+    fb.draw_commands.push(DrawCommand {
+        mesh_id: 0u32,
+        pipeline_kind: PIPE_SKY,
+        first_index: 0u32,
+        index_count: 3u32,
+        first_instance: 0u32,
+        instance_count: 1u32,
+        base_vertex: 0i32,
+        sort_key: 0u32,
+    })
+    total_triangles = total_triangles + 1u32
+
+    // Pass 1: Distant mountain/hill silhouettes.
+    let hills_r = scene.meshes.ranges[MESH_DISTANT_HILLS.to_u64()]
+    let hills_inst = fb.mesh_instances.len().to_u32()
+    push_world_mesh(
+        mut fb,
+        0.28f32, 0.36f32, 0.50f32, 0.95f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 1000u32,
+        math.Mat4.IDENTITY,
+    )
+    fb.draw_commands.push(DrawCommand {
+        mesh_id: MESH_DISTANT_HILLS,
+        pipeline_kind: PIPE_DISTANT_HILLS,
+        first_index: hills_r.first_index,
+        index_count: hills_r.index_count,
+        first_instance: hills_inst,
+        instance_count: 1u32,
+        base_vertex: 0i32,
+        sort_key: 100u32,
+    })
+    visible_entities = visible_entities + 1u32
+    total_triangles = total_triangles + hills_r.index_count / 3u32
+
+    // Pass 2: Rolling meadow terrain.
+    let ter_r = scene.meshes.ranges[MESH_TERRAIN.to_u64()]
+    let ter_inst = fb.mesh_instances.len().to_u32()
+    push_world_mesh(
+        mut fb,
+        0.10f32, 0.24f32, 0.05f32, 0.88f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 1001u32,
+        math.Mat4.IDENTITY,
+    )
+    fb.draw_commands.push(DrawCommand {
+        mesh_id: MESH_TERRAIN,
+        pipeline_kind: PIPE_TERRAIN,
+        first_index: ter_r.first_index,
+        index_count: ter_r.index_count,
+        first_instance: ter_inst,
+        instance_count: 1u32,
+        base_vertex: 0i32,
+        sort_key: 200u32,
+    })
+    visible_entities = visible_entities + 1u32
+    total_triangles = total_triangles + ter_r.index_count / 3u32
+
+    // Collect dynamic point lights and character instances + projected speech bubble anchors.
+    let av_count = scene.avatars.len()
+    for i in 0..av_count {
+        let av = scene.avatars[i]
+        let pulse = 1.0f32 + 0.08f32 * std.f32.sin(scene.time_sec * 3.1f32 + av.phase)
+        let talk_boost = 1.0f32 + 0.32f32 * av.talk_energy.x
+        let glow_int = av.glow_intensity * pulse * talk_boost
+        fb.point_lights.push(PointLight {
+            pos_radius: f4(av.base_x, av.current_y + 0.42f32 * av.scale, av.base_z, av.glow_radius),
+            color_intensity: f4(av.glow_r, av.glow_g, av.glow_b, glow_int),
+        })
+
+        let head_world = math.Vec3.new(av.base_x, av.current_y + 1.18f32 * av.scale, av.base_z)
+        let (vis_head, sx, sy, ndc_z) = project_world_point(vp, head_world, scene.viewport_w, scene.viewport_h)
+        fb.screen_anchors.push(ScreenAnchor {
+            entity_id: av.id,
+            visible: if vis_head { 1u32 } else { 0u32 },
+            screen_x: sx,
+            screen_y: sy,
+            ndc_depth: ndc_z,
+            talking_weight: av.talk_energy.x,
+            color_rgba: pack_rgba8(av.glow_r, av.glow_g, av.glow_b, 1.0f32),
+            archetype: av.archetype,
+        })
+    }
+
+    // Pass 3: Spatial-chunk frustum culling for grass blades & wildflowers.
+    let grass_vis: u32 = 0u32
+    let flower_vis: u32 = 0u32
+    let chunk_n = scene.grass_chunks.len()
+    for c in 0..chunk_n {
+        let ch = scene.grass_chunks[c]
+        if frustum_intersects_aabb(frustum, ch.aabb) {
+            let end_idx = ch.grass_start + ch.grass_count
+            let idx = ch.grass_start
+            while idx < end_idx {
+                let g = scene.grass_data[idx.to_u64()]
+                fb.grass_instances.push(g)
+                if f4_w(g.dir_phase_kind) < 0.5f32 {
+                    grass_vis = grass_vis + 1u32
+                } else {
+                    flower_vis = flower_vis + 1u32
+                }
+                idx = idx + 1u32
+            }
+        }
+    }
+
+    let inst_total = fb.grass_instances.len().to_u32()
+    if inst_total > 0u32 {
+        let grass_r = scene.meshes.ranges[MESH_GRASS_BLADE.to_u64()]
+        fb.draw_commands.push(DrawCommand {
+            mesh_id: MESH_GRASS_BLADE,
+            pipeline_kind: PIPE_GRASS_INSTANCED,
+            first_index: grass_r.first_index,
+            index_count: grass_r.index_count,
+            first_instance: 0u32,
+            instance_count: inst_total,
+            base_vertex: 0i32,
+            sort_key: 300u32,
+        })
+        let flower_r = scene.meshes.ranges[MESH_WILDFLOWER.to_u64()]
+        total_triangles = total_triangles
+            + grass_vis * (grass_r.index_count / 3u32)
+            + flower_vis * (flower_r.index_count / 3u32)
+    }
+
+    // Pass 4: Frustum-culled stylized glowing characters.
+    for i in 0..av_count {
+        let av = scene.avatars[i]
+        let aabb = avatar_world_aabb(av)
+        if frustum_intersects_aabb(frustum, aabb) {
+            let mesh_id = archetype_mesh_id(av.archetype)
+            let mr = scene.meshes.ranges[mesh_id.to_u64()]
+            let inst_idx = fb.mesh_instances.len().to_u32()
+            let model = avatar_world_matrix(av)
+            let pulse = 1.0f32 + 0.08f32 * std.f32.sin(scene.time_sec * 3.1f32 + av.phase)
+            let em_scale = av.glow_intensity * 0.42f32 * pulse * (1.0f32 + 0.25f32 * av.talk_energy.x)
+            push_world_mesh(
+                mut fb,
+                av.albedo_r, av.albedo_g, av.albedo_b, 0.22f32,
+                av.glow_r * em_scale, av.glow_g * em_scale, av.glow_b * em_scale, 0.05f32,
+                av.glow_radius, 2.4f32, av.current_squash, av.id,
+                model,
+            )
+            let dx = av.base_x - eye.x
+            let dz = av.base_z - eye.z
+            let dist_key = ((dx * dx + dz * dz) * 100.0f32).to_u32()
+            fb.draw_commands.push(DrawCommand {
+                mesh_id,
+                pipeline_kind: PIPE_CHARACTER_OPAQUE,
+                first_index: mr.first_index,
+                index_count: mr.index_count,
+                first_instance: inst_idx,
+                instance_count: 1u32,
+                base_vertex: 0i32,
+                sort_key: 400u32 + dist_key,
+            })
+            visible_entities = visible_entities + 1u32
+            total_triangles = total_triangles + mr.index_count / 3u32
+        } else {
+            culled_entities = culled_entities + 1u32
+        }
+    }
+
+    fb.stats = EngineStats {
+        frame_index: scene.frame_index,
+        total_entities,
+        visible_entities,
+        culled_entities,
+        grass_total: scene.grass_data.len().to_u32(),
+        grass_visible: grass_vis,
+        flower_visible: flower_vis,
+        draw_calls: fb.draw_commands.len().to_u32(),
+        triangle_count: total_triangles,
+        light_count,
+        step_time_ns: scene.last_step_ns,
+        encode_time_ns: 0u32,
+    }
+}
+
+/// Encode a compiled frame through Blood's capability-safe, linear-handle `pkg/gpu` service.
+///
+/// Demonstrated and verified under `provide { gpu.Gpu.Sim }` in `src/tests/gpu_sim_tests.blood`.
+/// Every handle (`Buffer`, `Texture`, `Shader`, `Pipeline`, `BindGroup`, `Encoder`, `RenderPass`,
+/// `CommandBuffer`) is `linear`, so resource leaks or out-of-order pass transitions are impossible
+/// at compile time.
+pub fn encode_gpu_frame(
+    scene: Scene,
+    fb: FrameBuffers,
+    mut ring: gpu.FrameRing,
+    mut leases: gpu.LeaseTracker,
+) -> (gpu.Fence, u32) needs { gpu.Gpu } fails { gpu.Error } {
+    let gen = gpu.Gpu.device_gen()
+    let vb_size = std.num.max(scene.meshes.vertices.len() * 48u64, 48u64)
+    let ib_size = std.num.max(scene.meshes.indices.len() * 4u64, 4u64)
+    let inst_size = std.num.max(fb.mesh_instances.len() * 112u64, 112u64)
+    let uniform_size = 256u64
+
+    // Reserve per-frame slice from the triple-buffered FrameRing.
+    let total_dynamic = uniform_size + inst_size
+    let _slice = gpu.FrameRing.alloc(mut ring, total_dynamic, 256u64)
+    let _rid = gpu.LeaseTracker.bind(mut leases, 0u32, gen)
+
+    let ubuf = gpu.Gpu.create_buffer(gpu.BufferDesc {
+        size: uniform_size,
+        usage: gpu.BufferUsage.from_bits(gpu.BUF_UNIFORM | gpu.BUF_COPY_DST),
+        memory: .HostVisible,
+    })?
+    defer gpu.Gpu.destroy_buffer(move ubuf)
+
+    let vbuf = gpu.Gpu.create_buffer(gpu.BufferDesc {
+        size: vb_size,
+        usage: gpu.BufferUsage.from_bits(gpu.BUF_VERTEX | gpu.BUF_COPY_DST),
+        memory: .DevicePrivate,
+    })?
+    defer gpu.Gpu.destroy_buffer(move vbuf)
+
+    let ibuf = gpu.Gpu.create_buffer(gpu.BufferDesc {
+        size: ib_size,
+        usage: gpu.BufferUsage.from_bits(gpu.BUF_INDEX | gpu.BUF_COPY_DST),
+        memory: .DevicePrivate,
+    })?
+    defer gpu.Gpu.destroy_buffer(move ibuf)
+
+    let color_target = gpu.Gpu.create_texture(gpu.TextureDesc {
+        width: std.num.max(scene.viewport_w, 1u32),
+        height: std.num.max(scene.viewport_h, 1u32),
+        format: .Rgba16Float,
+        usage: gpu.TextureUsage.from_bits(gpu.TEX_RENDER_ATTACHMENT | gpu.TEX_SAMPLED),
+        memory: .DevicePrivate,
+    })?
+    defer gpu.Gpu.destroy_texture(move color_target)
+
+    // Minimal valid WGSL shader payload placeholder for backend compilation / simulation trace.
+    let shader_src: [u8; 8] = [47u8, 47u8, 32u8, 109u8, 101u8, 97u8, 100u8, 10u8]
+    let shader = gpu.Gpu.compile_shader(.Wgsl, shader_src)?
+    defer gpu.Gpu.destroy_shader(move shader)
+
+    let pipe = gpu.Gpu.create_render_pipeline(
+        shader,
+        "crimson_vs",
+        "crimson_fs",
+        gpu.RenderPipelineDesc {
+            color_format: .Rgba16Float,
+            depth_format: .None,
+            vertex_stride: 48u32,
+            cull: .Back,
+            depth_write: false,
+            depth_compare: .Always,
+            alpha_blend: false,
+            samples: 1u32,
+        },
+    )?
+    defer gpu.Gpu.destroy_render_pipeline(move pipe)
+
+    let bg_b = gpu.Gpu.begin_bind_group()?
+    let bind_ok: Result<(), gpu.Error> = try {
+        gpu.Gpu.bind_buffer(mut bg_b, 0u32, ubuf, 0u64, uniform_size)?
+        Result.Ok(())
+    } catch {
+        e => Result.Err(e)
+    }
+    match bind_ok {
+        .Err(e) => {
+            gpu.Gpu.discard_bind_group(move bg_b)
+            fail e
+        }
+        .Ok(_) => {}
+    }
+    let bg = gpu.Gpu.build_bind_group(move bg_b)?
+    defer gpu.Gpu.destroy_bind_group(move bg)
+
+    // Upload a 16-byte aligned uniform header stamp.
+    let u_hdr: [u8; 16] = [0u8; 16]
+    let frame_b = fb.stats.frame_index
+    u_hdr[0] = (frame_b & 0xFFu32).to_u8()
+    u_hdr[1] = ((frame_b >> 8) & 0xFFu32).to_u8()
+    u_hdr[2] = ((frame_b >> 16) & 0xFFu32).to_u8()
+    u_hdr[3] = ((frame_b >> 24) & 0xFFu32).to_u8()
+    gpu.Gpu.write_buffer(mut ubuf, 0u64, u_hdr)?
+
+    let enc = gpu.Gpu.begin_encoder()?
+    let pass = gpu.Gpu.begin_render(
+        move enc,
+        color_target,
+        .Clear,
+        .Store,
+        gpu.ClearColor { r: 0.18f32, g: 0.36f32, b: 0.72f32, a: 1.0f32 },
+    )?
+
+    let draws_issued: u32 = 0u32
+    let dc_count = fb.draw_commands.len()
+    let pass_res: Result<(), gpu.Error> = try {
+        gpu.Gpu.set_render_pipeline(mut pass, pipe)?
+        gpu.Gpu.set_render_bind_group(mut pass, 0u32, bg)?
+        gpu.Gpu.set_vertex_buffer(mut pass, 0u32, vbuf, 0u64, vb_size)?
+        gpu.Gpu.set_index_buffer(mut pass, ibuf, .U32, 0u64, ib_size)?
+        for i in 0..dc_count {
+            let dc = fb.draw_commands[i]
+            if dc.pipeline_kind == PIPE_SKY {
+                gpu.Gpu.draw(mut pass, dc.index_count, dc.instance_count, 0u32, dc.first_instance)?
+            } else {
+                gpu.Gpu.draw_indexed(mut pass, dc.index_count, dc.instance_count, dc.first_index, dc.base_vertex, dc.first_instance)?
+            }
+            draws_issued = draws_issued + 1u32
+        }
+        Result.Ok(())
+    } catch {
+        e => Result.Err(e)
+    }
+
+    let enc2 = gpu.Gpu.end_render(move pass)?
+    match pass_res {
+        .Err(e) => {
+            gpu.Gpu.discard_encoder(move enc2)
+            fail e
+        }
+        .Ok(_) => {}
+    }
+    let cmd = gpu.Gpu.finish(move enc2)?
+    let fence = gpu.Gpu.submit(move cmd)?
+    let _ = gpu.FrameRing.finish_frame(mut ring, fence)
+    (fence, draws_issued)
+}

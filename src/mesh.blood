@@ -1,0 +1,573 @@
+/// Procedural 3D mesh generators packed into a single unified vertex/index buffer.
+///
+/// Packing every mesh into one flat `Vec<Vertex3D>` + `Vec<u32>` means GPU backends bind vertex
+/// and index buffers once per frame and issue every draw via `first_index` / `base_vertex`.
+///
+/// Material channel encoded in `Vertex3D.color.w` (for character meshes):
+/// - `0.0`: translucent glowing body
+/// - `1.0`: glossy dark obsidian eye pupil (non-emissive)
+/// - `2.0`: crisp white eye specular catchlight
+/// - `3.0`: leafy sprout / accent tint
+namespace crimson
+
+/// Shared terrain height function used by the terrain mesh, grass blades, wildflowers,
+/// and character ground contacts so nothing floats or sinks.
+@inline
+pub fn terrain_height(x: f32, z: f32) -> f32 {
+    let n = noise.Noise { seed: 42u32 }
+    let gentle_roll = n.perlin2(x * 0.055f32 + 1.3f32, z * 0.055f32 - 0.7f32).value * 1.15f32
+    let detail = n.perlin2(x * 0.14f32 - 2.1f32, z * 0.14f32 + 3.4f32).value * 0.24f32
+    // Gentle valley bowl near the character clearing (z near 0, x near 0), rising slightly behind.
+    let back_rise = if z < -1.0f32 { (-z - 1.0f32) * 0.095f32 } else { -z * 0.035f32 }
+    let bowl_d = (x * x * 0.025f32 + z * z * 0.03f32)
+    let flat_mask = std.f32.clamp(bowl_d, 0.0f32, 1.0f32)
+    let base = (gentle_roll + detail) * (0.28f32 + 0.72f32 * flat_mask) + back_rise
+    // Subtle mound right underneath the trio so they sit proudly in the frame.
+    let mound = 0.28f32 * std.f32.exp(-(x * x * 0.08f32 + (z + 0.4f32) * (z + 0.4f32) * 0.12f32))
+    base + mound
+}
+
+/// Finite-difference surface normal for `terrain_height(x, z)`.
+@inline
+pub fn terrain_normal(x: f32, z: f32) -> math.Vec3 {
+    let eps = 0.12f32
+    let hl = terrain_height(x - eps, z)
+    let hr = terrain_height(x + eps, z)
+    let hd = terrain_height(x, z - eps)
+    let hu = terrain_height(x, z + eps)
+    math.Vec3.new(hl - hr, 2.0f32 * eps, hd - hu).normalize_or_zero()
+}
+
+/// Height function for distant horizon ridge silhouettes behind the meadow.
+@inline
+pub fn distant_hill_height(x: f32, layer: u32) -> f32 {
+    let fl = layer.to_f32()
+    let phase = fl * 2.1f32 + 0.6f32
+    let h1 = std.f32.sin(x * 0.042f32 + phase) * (2.6f32 + fl * 1.15f32)
+    let h2 = std.f32.sin(x * 0.095f32 - phase * 1.7f32) * (1.25f32 + fl * 0.55f32)
+    let h3 = std.f32.cos(x * 0.021f32 + 0.8f32) * (1.9f32 + fl * 0.8f32)
+    let base = 2.0f32 + fl * 1.9f32
+    // Soft valley dip in the center framing the trio.
+    let valley = 1.0f32 - 0.42f32 * std.f32.exp(-(x * x) * 0.0028f32)
+    (base + h1 + h2 + h3) * valley
+}
+
+/// Mesh ID constants indexing into `MeshLibrary.ranges`.
+pub const MESH_TERRAIN: u32 = 0u32
+pub const MESH_DISTANT_HILLS: u32 = 1u32
+pub const MESH_GRASS_BLADE: u32 = 2u32
+pub const MESH_WILDFLOWER: u32 = 3u32
+pub const MESH_AVATAR_BLOB: u32 = 4u32
+pub const MESH_AVATAR_SPROUT: u32 = 5u32
+pub const MESH_AVATAR_DROPLET: u32 = 6u32
+pub const MESH_AVATAR_STAR: u32 = 7u32
+pub const MESH_AVATAR_CLOUD: u32 = 8u32
+pub const MESH_COUNT: u32 = 9u32
+
+/// Sub-range inside the unified `MeshLibrary` vertex/index buffers.
+@derive(Copy)
+pub struct MeshRange {
+    pub first_vertex: u32
+    pub vertex_count: u32
+    pub first_index: u32
+    pub index_count: u32
+    pub local_aabb: math.Aabb
+}
+
+/// Unified geometry store holding all engine meshes in flat contiguous arrays.
+pub struct MeshLibrary {
+    pub vertices: Vec<Vertex3D>
+    pub indices: Vec<u32>
+    pub ranges: Vec<MeshRange>
+}
+
+/// Compute `sqrt` using Newton-Raphson seeded by `exp(0.5*ln)` for positive inputs.
+@inline
+pub fn sqrt_pos(x: f32) -> f32 {
+    if x <= 0.0f32 { return 0.0f32 }
+    let g = std.f32.exp(0.5f32 * std.f32.ln(x))
+    let g1 = 0.5f32 * (g + x / g)
+    0.5f32 * (g1 + x / g1)
+}
+
+@inline
+priv fn push_vert(mut lib: MeshLibrary, mut box_acc: math.Aabb, v: Vertex3D) {
+    let p = math.Vec3.new(f4_x(v.pos_u), f4_y(v.pos_u), f4_z(v.pos_u))
+    box_acc = box_acc.expand(p)
+    lib.vertices.push(v)
+}
+
+@inline
+priv fn push_tri(mut lib: MeshLibrary, a: u32, b: u32, c: u32) {
+    lib.indices.push(a)
+    lib.indices.push(b)
+    lib.indices.push(c)
+}
+
+/// Append a UV-mapped parametric surface using a vertex builder helper.
+priv fn append_uv_grid_indices(mut lib: MeshLibrary, base: u32, stacks: u32, slices: u32) {
+    let stride = slices + 1u32
+    for j in 0..stacks {
+        for i in 0..slices {
+            let a = base + j * stride + i
+            let b = a + 1u32
+            let c = a + stride
+            let d = c + 1u32
+            push_tri(mut lib, a, c, b)
+            push_tri(mut lib, b, c, d)
+        }
+    }
+}
+
+/// Append a small sphere (eyes & specular catchlights) relative to `center`.
+priv fn append_sphere_part(
+    mut lib: MeshLibrary,
+    mut aabb: math.Aabb,
+    cx: f32, cy: f32, cz: f32,
+    rx: f32, ry: f32, rz: f32,
+    r: f32, g: f32, b: f32, mat_id: f32,
+    stacks: u32, slices: u32,
+) {
+    let base = lib.vertices.len().to_u32()
+    for j in 0..(stacks + 1u32) {
+        let v = j.to_f32() / stacks.to_f32()
+        let phi = v * std.f32.PI
+        let sp = std.f32.sin(phi)
+        let cp = std.f32.cos(phi)
+        for i in 0..(slices + 1u32) {
+            let u = i.to_f32() / slices.to_f32()
+            let theta = u * std.f32.TAU
+            let nx = sp * std.f32.cos(theta)
+            let ny = cp
+            let nz = sp * std.f32.sin(theta)
+            let px = cx + nx * rx
+            let py = cy + ny * ry
+            let pz = cz + nz * rz
+            let n = math.Vec3.new(nx / rx, ny / ry, nz / rz).normalize_or_zero()
+            push_vert(mut lib, mut aabb, vertex_new(px, py, pz, u, n.x, n.y, n.z, v, r, g, b, mat_id))
+        }
+    }
+    append_uv_grid_indices(mut lib, base, stacks, slices)
+}
+
+/// Build an expressive glossy pair of eyes with white specular glints facing `+Z`.
+priv fn append_character_eyes(
+    mut lib: MeshLibrary,
+    mut aabb: math.Aabb,
+    eye_y: f32, eye_z: f32, eye_sep: f32, eye_rx: f32, eye_ry: f32,
+) {
+    // Dark obsidian vertical pill eyes.
+    append_sphere_part(mut lib, mut aabb, -eye_sep, eye_y, eye_z, eye_rx, eye_ry, eye_rx * 0.65f32, 0.04f32, 0.05f32, 0.06f32, 1.0f32, 6u32, 8u32)
+    append_sphere_part(mut lib, mut aabb, eye_sep, eye_y, eye_z, eye_rx, eye_ry, eye_rx * 0.65f32, 0.04f32, 0.05f32, 0.06f32, 1.0f32, 6u32, 8u32)
+    // Specular catchlight beads.
+    let cr = eye_rx * 0.36f32
+    append_sphere_part(mut lib, mut aabb, -eye_sep + eye_rx * 0.25f32, eye_y + eye_ry * 0.32f32, eye_z + eye_rx * 0.56f32, cr, cr, cr, 1.0f32, 1.0f32, 1.0f32, 2.0f32, 4u32, 6u32)
+    append_sphere_part(mut lib, mut aabb, eye_sep + eye_rx * 0.25f32, eye_y + eye_ry * 0.32f32, eye_z + eye_rx * 0.56f32, cr, cr, cr, 1.0f32, 1.0f32, 1.0f32, 2.0f32, 4u32, 6u32)
+}
+
+/// Build the rolling meadow terrain mesh.
+pub fn build_meadow_terrain(mut lib: MeshLibrary, grid_x: u32, grid_z: u32, width: f32, depth: f32) -> MeshRange {
+    let first_v = lib.vertices.len().to_u32()
+    let first_i = lib.indices.len().to_u32()
+    let aabb = math.Aabb.EMPTY
+    let half_w = width * 0.5f32
+    let half_d = depth * 0.5f32
+    let n = noise.Noise { seed: 99u32 }
+
+    for j in 0..(grid_z + 1u32) {
+        let v = j.to_f32() / grid_z.to_f32()
+        let z = -half_d + v * depth
+        for i in 0..(grid_x + 1u32) {
+            let u = i.to_f32() / grid_x.to_f32()
+            let x = -half_w + u * width
+            let y = terrain_height(x, z)
+            let norm = terrain_normal(x, z)
+            // Rich pastoral meadow palette with subtle moss/sunlight variation.
+            let patch = n.perlin2(x * 0.16f32 + 5.0f32, z * 0.16f32 - 3.0f32).value * 0.5f32 + 0.5f32
+            let sun_slope = std.f32.clamp(norm.y * 0.6f32 + norm.z * 0.25f32, 0.0f32, 1.0f32)
+            let r = 0.06f32 + patch * 0.055f32 + sun_slope * 0.03f32
+            let g = 0.16f32 + patch * 0.11f32 + sun_slope * 0.065f32
+            let b = 0.03f32 + patch * 0.025f32
+            push_vert(mut lib, mut aabb, vertex_new(x, y, z, u, norm.x, norm.y, norm.z, v, r, g, b, 0.0f32))
+        }
+    }
+
+    append_uv_grid_indices(mut lib, first_v, grid_z, grid_x)
+    MeshRange {
+        first_vertex: first_v,
+        vertex_count: lib.vertices.len().to_u32() - first_v,
+        first_index: first_i,
+        index_count: lib.indices.len().to_u32() - first_i,
+        local_aabb: aabb,
+    }
+}
+
+/// Build layered distant rolling hills silhouette behind the meadow.
+pub fn build_distant_hills(mut lib: MeshLibrary) -> MeshRange {
+    let first_v = lib.vertices.len().to_u32()
+    let first_i = lib.indices.len().to_u32()
+    let aabb = math.Aabb.EMPTY
+    let segs: u32 = 48u32
+    let layers: u32 = 2u32
+
+    for layer in 0..layers {
+        let base_v = lib.vertices.len().to_u32()
+        let z = -34.0f32 - layer.to_f32() * 14.0f32
+        let col_r = if layer == 0u32 { 0.24f32 } else { 0.34f32 }
+        let col_g = if layer == 0u32 { 0.31f32 } else { 0.42f32 }
+        let col_b = if layer == 0u32 { 0.43f32 } else { 0.56f32 }
+        let mat_hint = layer.to_f32()
+        for i in 0..(segs + 1u32) {
+            let u = i.to_f32() / segs.to_f32()
+            let x = (u - 0.5f32) * 116.0f32
+            let top_y = distant_hill_height(x, layer)
+            push_vert(mut lib, mut aabb, vertex_new(x, -6.0f32, z, u, 0.0f32, 0.3f32, 0.95f32, 0.0f32, col_r * 0.85f32, col_g * 0.88f32, col_b * 0.92f32, mat_hint))
+            push_vert(mut lib, mut aabb, vertex_new(x, top_y, z, u, 0.0f32, 0.45f32, 0.89f32, 1.0f32, col_r, col_g, col_b, mat_hint))
+        }
+        for i in 0..segs {
+            let idx = base_v + i * 2u32
+            push_tri(mut lib, idx, idx + 2u32, idx + 1u32)
+            push_tri(mut lib, idx + 1u32, idx + 2u32, idx + 3u32)
+        }
+    }
+
+    MeshRange {
+        first_vertex: first_v,
+        vertex_count: lib.vertices.len().to_u32() - first_v,
+        first_index: first_i,
+        index_count: lib.indices.len().to_u32() - first_i,
+        local_aabb: aabb,
+    }
+}
+
+/// Build a tapered 5-vertex curved grass blade (3 triangles).
+pub fn build_grass_blade(mut lib: MeshLibrary) -> MeshRange {
+    let first_v = lib.vertices.len().to_u32()
+    let first_i = lib.indices.len().to_u32()
+    let aabb = math.Aabb.EMPTY
+
+    // Base pair (v = 0)
+    push_vert(mut lib, mut aabb, vertex_new(-0.042f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.4f32, 0.916f32, 0.0f32, 0.04f32, 0.14f32, 0.02f32, 0.0f32))
+    push_vert(mut lib, mut aabb, vertex_new(0.042f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.4f32, 0.916f32, 0.0f32, 0.04f32, 0.14f32, 0.02f32, 0.0f32))
+    // Mid pair (v = 0.52) with slight forward curve
+    push_vert(mut lib, mut aabb, vertex_new(-0.026f32, 0.24f32, 0.03f32, 0.0f32, 0.0f32, 0.55f32, 0.835f32, 0.52f32, 0.11f32, 0.30f32, 0.04f32, 0.0f32))
+    push_vert(mut lib, mut aabb, vertex_new(0.026f32, 0.24f32, 0.03f32, 1.0f32, 0.0f32, 0.55f32, 0.835f32, 0.52f32, 0.11f32, 0.30f32, 0.04f32, 0.0f32))
+    // Tip vertex (v = 1.0)
+    push_vert(mut lib, mut aabb, vertex_new(0.0f32, 0.46f32, 0.085f32, 0.5f32, 0.0f32, 0.72f32, 0.694f32, 1.0f32, 0.24f32, 0.48f32, 0.08f32, 0.0f32))
+
+    push_tri(mut lib, first_v, first_v + 1u32, first_v + 2u32)
+    push_tri(mut lib, first_v + 1u32, first_v + 3u32, first_v + 2u32)
+    push_tri(mut lib, first_v + 2u32, first_v + 3u32, first_v + 4u32)
+
+    MeshRange {
+        first_vertex: first_v,
+        vertex_count: lib.vertices.len().to_u32() - first_v,
+        first_index: first_i,
+        index_count: lib.indices.len().to_u32() - first_i,
+        local_aabb: aabb,
+    }
+}
+
+/// Build a dainty white daisy wildflower on a short green stem with a golden center.
+pub fn build_wildflower(mut lib: MeshLibrary) -> MeshRange {
+    let first_v = lib.vertices.len().to_u32()
+    let first_i = lib.indices.len().to_u32()
+    let aabb = math.Aabb.EMPTY
+    let head_y = 0.27f32
+
+    // Short stem quad (2 triangles)
+    push_vert(mut lib, mut aabb, vertex_new(-0.012f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.3f32, 0.95f32, 0.0f32, 0.06f32, 0.22f32, 0.03f32, 0.0f32))
+    push_vert(mut lib, mut aabb, vertex_new(0.012f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.3f32, 0.95f32, 0.0f32, 0.06f32, 0.22f32, 0.03f32, 0.0f32))
+    push_vert(mut lib, mut aabb, vertex_new(-0.009f32, head_y, 0.01f32, 0.0f32, 0.0f32, 0.5f32, 0.86f32, 0.8f32, 0.14f32, 0.38f32, 0.06f32, 0.0f32))
+    push_vert(mut lib, mut aabb, vertex_new(0.009f32, head_y, 0.01f32, 1.0f32, 0.0f32, 0.5f32, 0.86f32, 0.8f32, 0.14f32, 0.38f32, 0.06f32, 0.0f32))
+    push_tri(mut lib, first_v, first_v + 1u32, first_v + 2u32)
+    push_tri(mut lib, first_v + 1u32, first_v + 3u32, first_v + 2u32)
+
+    // 6 crisp white petals tilted slightly toward viewer (+Z, +Y).
+    let petal_n = 6u32
+    for p in 0..petal_n {
+        let ang = p.to_f32() * std.f32.TAU / petal_n.to_f32()
+        let ca = std.f32.cos(ang)
+        let sa = std.f32.sin(ang)
+        let pa = -sa
+        let pb = ca
+        let pb_idx = lib.vertices.len().to_u32()
+        let cx = 0.0f32
+        let cy = head_y + 0.01f32
+        let cz = 0.015f32
+        let tip_len = 0.095f32
+        let hw = 0.032f32
+        push_vert(mut lib, mut aabb, vertex_new(cx + pa * hw, cy + pb * hw * 0.6f32, cz + pb * hw * 0.8f32, 0.2f32, 0.0f32, 0.85f32, 0.52f32, 1.0f32, 0.96f32, 0.97f32, 0.99f32, 1.0f32))
+        push_vert(mut lib, mut aabb, vertex_new(cx - pa * hw, cy - pb * hw * 0.6f32, cz - pb * hw * 0.8f32, 0.8f32, 0.0f32, 0.85f32, 0.52f32, 1.0f32, 0.96f32, 0.97f32, 0.99f32, 1.0f32))
+        push_vert(mut lib, mut aabb, vertex_new(cx + ca * tip_len, cy + sa * tip_len * 0.6f32 + 0.008f32, cz + sa * tip_len * 0.8f32, 0.5f32, 0.0f32, 0.9f32, 0.44f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32))
+        push_tri(mut lib, pb_idx, pb_idx + 1u32, pb_idx + 2u32)
+    }
+
+    // Golden-yellow center disc.
+    let c_idx = lib.vertices.len().to_u32()
+    push_vert(mut lib, mut aabb, vertex_new(0.0f32, head_y + 0.022f32, 0.025f32, 0.5f32, 0.0f32, 0.85f32, 0.52f32, 1.0f32, 0.98f32, 0.78f32, 0.14f32, 2.0f32))
+    let disc_r = 0.036f32
+    for d in 0..petal_n {
+        let ang = d.to_f32() * std.f32.TAU / petal_n.to_f32()
+        let ca = std.f32.cos(ang)
+        let sa = std.f32.sin(ang)
+        push_vert(mut lib, mut aabb, vertex_new(ca * disc_r, head_y + 0.015f32 + sa * disc_r * 0.6f32, 0.02f32 + sa * disc_r * 0.8f32, 0.5f32, 0.0f32, 0.85f32, 0.52f32, 1.0f32, 0.92f32, 0.64f32, 0.08f32, 2.0f32))
+    }
+    for d in 0..petal_n {
+        let next = (d + 1u32) % petal_n
+        push_tri(mut lib, c_idx, c_idx + 1u32 + d, c_idx + 1u32 + next)
+    }
+
+    MeshRange {
+        first_vertex: first_v,
+        vertex_count: lib.vertices.len().to_u32() - first_v,
+        first_index: first_i,
+        index_count: lib.indices.len().to_u32() - first_i,
+        local_aabb: aabb,
+    }
+}
+
+/// Superellipsoid signed power helper `sign(x) * |x|^p`.
+@inline
+priv fn spow(x: f32, p: f32) -> f32 {
+    if x > 0.0f32 {
+        std.f32.pow(x, p)
+    } else if x < 0.0f32 {
+        -std.f32.pow(-x, p)
+    } else {
+        0.0f32
+    }
+}
+
+/// Build the rounded squircle-cube Blob avatar (inspired by the glowing lime character).
+pub fn build_blob_character(mut lib: MeshLibrary) -> MeshRange {
+    let first_v = lib.vertices.len().to_u32()
+    let first_i = lib.indices.len().to_u32()
+    let aabb = math.Aabb.EMPTY
+    let stacks: u32 = 14u32
+    let slices: u32 = 22u32
+    let e1 = 0.58f32
+    let e2 = 0.58f32
+
+    for j in 0..(stacks + 1u32) {
+        let v = j.to_f32() / stacks.to_f32()
+        let phi = -std.f32.HALF_PI + v * std.f32.PI
+        let cp = std.f32.cos(phi)
+        let sp = std.f32.sin(phi)
+        for i in 0..(slices + 1u32) {
+            let u = i.to_f32() / slices.to_f32()
+            let theta = u * std.f32.TAU
+            let ct = std.f32.cos(theta)
+            let st = std.f32.sin(theta)
+            let sx = spow(cp, e1) * spow(ct, e2)
+            let sy = spow(sp, e1)
+            let sz = spow(cp, e1) * spow(st, e2)
+            // Slightly plump bottom, slightly soft cheeks.
+            let plump = 1.0f32 - sy * 0.09f32
+            let px = sx * 0.49f32 * plump
+            let py = 0.43f32 + sy * 0.40f32
+            let pz = sz * 0.42f32 * plump
+            let n = math.Vec3.new(sx, sy, sz).normalize_or_zero()
+            let shade = 0.88f32 + 0.12f32 * sy
+            push_vert(mut lib, mut aabb, vertex_new(px, py, pz, u, n.x, n.y, n.z, v, shade, shade, shade, 0.0f32))
+        }
+    }
+    append_uv_grid_indices(mut lib, first_v, stacks, slices)
+
+    // Expressive glossy eyes facing +Z.
+    append_character_eyes(mut lib, mut aabb, 0.45f32, 0.44f32, 0.145f32, 0.052f32, 0.088f32)
+
+    MeshRange {
+        first_vertex: first_v,
+        vertex_count: lib.vertices.len().to_u32() - first_v,
+        first_index: first_i,
+        index_count: lib.indices.len().to_u32() - first_i,
+        local_aabb: aabb,
+    }
+}
+
+/// Build the plump Sprout spirit avatar with twin leafy ears on top (center emerald character).
+pub fn build_sprout_character(mut lib: MeshLibrary) -> MeshRange {
+    let first_v = lib.vertices.len().to_u32()
+    let first_i = lib.indices.len().to_u32()
+    let aabb = math.Aabb.EMPTY
+    let stacks: u32 = 16u32
+    let slices: u32 = 22u32
+
+    for j in 0..(stacks + 1u32) {
+        let v = j.to_f32() / stacks.to_f32()
+        let phi = v * std.f32.PI
+        let sp = std.f32.max(std.f32.sin(phi), 0.0f32)
+        let cp = std.f32.cos(phi)
+        let y_norm = (1.0f32 - cp) * 0.5f32
+        // Soft pear/onion silhouette tapering slightly toward top.
+        let profile = 0.52f32 * std.f32.pow(sp, 0.78f32) * (1.12f32 - 0.34f32 * y_norm)
+        for i in 0..(slices + 1u32) {
+            let u = i.to_f32() / slices.to_f32()
+            let theta = u * std.f32.TAU
+            let ct = std.f32.cos(theta)
+            let st = std.f32.sin(theta)
+            let px = profile * ct
+            let py = 0.06f32 + y_norm * 0.84f32
+            let pz = profile * 0.90f32 * st
+            let ny = -cp * 0.85f32 + 0.15f32
+            let n = math.Vec3.new(sp * ct, ny, sp * st).normalize_or_zero()
+            let shade = 0.86f32 + 0.14f32 * y_norm
+            push_vert(mut lib, mut aabb, vertex_new(px, py, pz, u, n.x, n.y, n.z, v, shade, shade, shade, 0.0f32))
+        }
+    }
+    append_uv_grid_indices(mut lib, first_v, stacks, slices)
+
+    // Tiny sprout stem and two angled glowing leaves.
+    append_sphere_part(mut lib, mut aabb, 0.0f32, 0.96f32, 0.0f32, 0.036f32, 0.12f32, 0.036f32, 0.65f32, 1.0f32, 0.65f32, 3.0f32, 5u32, 8u32)
+    append_sphere_part(mut lib, mut aabb, -0.17f32, 1.07f32, 0.02f32, 0.17f32, 0.075f32, 0.06f32, 0.72f32, 1.0f32, 0.68f32, 3.0f32, 6u32, 10u32)
+    append_sphere_part(mut lib, mut aabb, 0.17f32, 1.08f32, -0.02f32, 0.18f32, 0.07f32, 0.06f32, 0.72f32, 1.0f32, 0.68f32, 3.0f32, 6u32, 10u32)
+
+    append_character_eyes(mut lib, mut aabb, 0.43f32, 0.46f32, 0.13f32, 0.050f32, 0.086f32)
+
+    MeshRange {
+        first_vertex: first_v,
+        vertex_count: lib.vertices.len().to_u32() - first_v,
+        first_index: first_i,
+        index_count: lib.indices.len().to_u32() - first_i,
+        local_aabb: aabb,
+    }
+}
+
+/// Build the luminous teardrop water Droplet avatar (right sapphire-blue character).
+pub fn build_droplet_character(mut lib: MeshLibrary) -> MeshRange {
+    let first_v = lib.vertices.len().to_u32()
+    let first_i = lib.indices.len().to_u32()
+    let aabb = math.Aabb.EMPTY
+    let stacks: u32 = 16u32
+    let slices: u32 = 22u32
+
+    for j in 0..(stacks + 1u32) {
+        let v = j.to_f32() / stacks.to_f32()
+        // v = 0 bottom, v = 1 tapered tip.
+        let phi = v * std.f32.PI
+        let sp = std.f32.max(std.f32.sin(phi), 0.0f32)
+        let cp = std.f32.cos(phi)
+        let y_norm = std.f32.clamp((1.0f32 - cp) * 0.5f32, 0.0f32, 1.0f32)
+        // Classic droplet: wide soft base, graceful tapered peak curving very slightly.
+        let taper = std.f32.max((1.0f32 - y_norm) * 0.78f32 + 0.22f32, 0.0f32)
+        let r = 0.52f32 * sp * std.f32.pow(taper, 0.72f32)
+        let lean_x = y_norm * y_norm * 0.08f32
+        for i in 0..(slices + 1u32) {
+            let u = i.to_f32() / slices.to_f32()
+            let theta = u * std.f32.TAU
+            let ct = std.f32.cos(theta)
+            let st = std.f32.sin(theta)
+            let px = lean_x + r * ct
+            let py = 0.04f32 + y_norm * 1.02f32
+            let pz = r * 0.92f32 * st
+            let n = math.Vec3.new(sp * ct, -cp * 0.75f32 + 0.35f32 * y_norm, sp * st).normalize_or_zero()
+            let shade = 0.86f32 + 0.14f32 * y_norm
+            push_vert(mut lib, mut aabb, vertex_new(px, py, pz, u, n.x, n.y, n.z, v, shade, shade, shade, 0.0f32))
+        }
+    }
+    append_uv_grid_indices(mut lib, first_v, stacks, slices)
+
+    append_character_eyes(mut lib, mut aabb, 0.41f32, 0.415f32, 0.125f32, 0.049f32, 0.084f32)
+
+    MeshRange {
+        first_vertex: first_v,
+        vertex_count: lib.vertices.len().to_u32() - first_v,
+        first_index: first_i,
+        index_count: lib.indices.len().to_u32() - first_i,
+        local_aabb: aabb,
+    }
+}
+
+/// Build a chubby 5-pointed rounded Star avatar (for the randomized avatar gallery).
+pub fn build_star_character(mut lib: MeshLibrary) -> MeshRange {
+    let first_v = lib.vertices.len().to_u32()
+    let first_i = lib.indices.len().to_u32()
+    let aabb = math.Aabb.EMPTY
+    let stacks: u32 = 16u32
+    let slices: u32 = 28u32
+
+    for j in 0..(stacks + 1u32) {
+        let v = j.to_f32() / stacks.to_f32()
+        let phi = v * std.f32.PI
+        let sp = std.f32.sin(phi)
+        let cp = std.f32.cos(phi)
+        for i in 0..(slices + 1u32) {
+            let u = i.to_f32() / slices.to_f32()
+            let theta = u * std.f32.TAU
+            // Modulate radius in XY plane to sculpt 5 soft rounded star points.
+            let ang_xy = std.f32.atan2(cp, sp * std.f32.cos(theta))
+            let lobe = 0.78f32 + 0.28f32 * std.f32.cos(ang_xy * 5.0f32 - std.f32.HALF_PI)
+            let sx = sp * std.f32.cos(theta)
+            let sy = cp
+            let sz = sp * std.f32.sin(theta)
+            let px = sx * 0.50f32 * lobe
+            let py = 0.50f32 + sy * 0.50f32 * lobe
+            let pz = sz * 0.30f32
+            let n = math.Vec3.new(sx, sy, sz * 1.4f32).normalize_or_zero()
+            push_vert(mut lib, mut aabb, vertex_new(px, py, pz, u, n.x, n.y, n.z, v, 0.96f32, 0.96f32, 0.96f32, 0.0f32))
+        }
+    }
+    append_uv_grid_indices(mut lib, first_v, stacks, slices)
+
+    append_character_eyes(mut lib, mut aabb, 0.48f32, 0.31f32, 0.12f32, 0.046f32, 0.078f32)
+
+    MeshRange {
+        first_vertex: first_v,
+        vertex_count: lib.vertices.len().to_u32() - first_v,
+        first_index: first_i,
+        index_count: lib.indices.len().to_u32() - first_i,
+        local_aabb: aabb,
+    }
+}
+
+/// Build a puffy multi-lobed Cloud spirit avatar (for the randomized avatar gallery).
+pub fn build_cloud_character(mut lib: MeshLibrary) -> MeshRange {
+    let first_v = lib.vertices.len().to_u32()
+    let first_i = lib.indices.len().to_u32()
+    let aabb = math.Aabb.EMPTY
+
+    append_sphere_part(mut lib, mut aabb, 0.0f32, 0.44f32, 0.0f32, 0.40f32, 0.34f32, 0.33f32, 0.98f32, 0.98f32, 0.98f32, 0.0f32, 10u32, 14u32)
+    append_sphere_part(mut lib, mut aabb, -0.32f32, 0.36f32, 0.0f32, 0.28f32, 0.26f32, 0.28f32, 0.95f32, 0.95f32, 0.97f32, 0.0f32, 8u32, 12u32)
+    append_sphere_part(mut lib, mut aabb, 0.32f32, 0.36f32, 0.0f32, 0.28f32, 0.26f32, 0.28f32, 0.95f32, 0.95f32, 0.97f32, 0.0f32, 8u32, 12u32)
+    append_sphere_part(mut lib, mut aabb, -0.14f32, 0.62f32, -0.02f32, 0.24f32, 0.22f32, 0.24f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 8u32, 12u32)
+    append_sphere_part(mut lib, mut aabb, 0.16f32, 0.59f32, -0.02f32, 0.22f32, 0.21f32, 0.22f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 8u32, 12u32)
+
+    append_character_eyes(mut lib, mut aabb, 0.41f32, 0.34f32, 0.125f32, 0.047f32, 0.079f32)
+
+    MeshRange {
+        first_vertex: first_v,
+        vertex_count: lib.vertices.len().to_u32() - first_v,
+        first_index: first_i,
+        index_count: lib.indices.len().to_u32() - first_i,
+        local_aabb: aabb,
+    }
+}
+
+/// Construct the complete engine `MeshLibrary` containing all 9 procedural meshes.
+pub fn build_default_mesh_library() -> MeshLibrary {
+    let lib = MeshLibrary {
+        vertices: Vec.with_capacity<Vertex3D>(4096u64),
+        indices: Vec.with_capacity<u32>(16384u64),
+        ranges: Vec.with_capacity<MeshRange>(MESH_COUNT.to_u64()),
+    }
+    let r0 = build_meadow_terrain(mut lib, 48u32, 48u32, 48.0f32, 42.0f32)
+    let r1 = build_distant_hills(mut lib)
+    let r2 = build_grass_blade(mut lib)
+    let r3 = build_wildflower(mut lib)
+    let r4 = build_blob_character(mut lib)
+    let r5 = build_sprout_character(mut lib)
+    let r6 = build_droplet_character(mut lib)
+    let r7 = build_star_character(mut lib)
+    let r8 = build_cloud_character(mut lib)
+    lib.ranges.push(r0)
+    lib.ranges.push(r1)
+    lib.ranges.push(r2)
+    lib.ranges.push(r3)
+    lib.ranges.push(r4)
+    lib.ranges.push(r5)
+    lib.ranges.push(r6)
+    lib.ranges.push(r7)
+    lib.ranges.push(r8)
+    lib
+}

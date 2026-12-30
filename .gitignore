@@ -1,0 +1,30 @@
+# Build outputs and compiler caches
+build/
+.blood/
+tmp/
+*.a
+*.o
+*.obj
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+/crimson
+
+# Profiling artifacts
+*.profraw
+*.profdata
+
+# Apple / SwiftPM build outputs
+apple/.build/
+apple/Frameworks/
+
+# OS metadata
+.DS_Store
+
+# Intentionally tracked deliverables
+!generated/
+!generated/**
+!docs/assets/*.png
+!web/crimson.wasm

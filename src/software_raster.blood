@@ -1,0 +1,852 @@
+/// Pure-Blood headless 3D software renderer (HDR float framebuffer + Z-buffer + Gaussian bloom
+/// + ACES Filmic tone mapping + sRGB PNG export via `pkg/image`).
+///
+/// Used both for offline visual verification and CI snapshot rendering without requiring a GPU.
+namespace crimson
+
+/// Smoothstep helper.
+@inline
+priv fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - e0) / (e1 - e0), 0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+/// ACES Filmic tone mapping curve (Narkowicz 2015).
+@inline
+priv fn aces_tonemap(x: f32) -> f32 {
+    let a = 2.51f32
+    let b = 0.03f32
+    let c = 2.43f32
+    let d = 0.59f32
+    let e = 0.14f32
+    let v = std.f32.clamp(x, 0.0f32, 100.0f32)
+    std.f32.clamp((v * (a * v + b)) / (v * (c * v + d) + e), 0.0f32, 1.0f32)
+}
+
+/// Transform a vertex by a 4x4 matrix and return world position.
+@inline
+priv fn mat4_mul_pos(m: math.Mat4, p: math.Vec3) -> math.Vec3 {
+    let r = m.mul_vec4(p.extend(1.0f32))
+    math.Vec3.new(r.x, r.y, r.z)
+}
+
+/// Transform a normal by the upper 3x3 of a 4x4 matrix (safe for non-uniform scale).
+@inline
+priv fn mat4_mul_dir(m: math.Mat4, n: math.Vec3) -> math.Vec3 {
+    let r = m.mul_vec4(n.extend(0.0f32))
+    math.Vec3.new(r.x, r.y, r.z).normalize_or_zero()
+}
+
+/// Linear HDR RGB framebuffer + depth buffer + emissive bloom buffer + eye-protection mask.
+pub struct SoftFramebuffer {
+    pub w: u32
+    pub h: u32
+    pub color_r: Vec<f32>
+    pub color_g: Vec<f32>
+    pub color_b: Vec<f32>
+    pub bloom_r: Vec<f32>
+    pub bloom_g: Vec<f32>
+    pub bloom_b: Vec<f32>
+    pub depth: Vec<f32>
+    pub eye_mask: Vec<f32>
+}
+
+pub fn soft_fb_new(w: u32, h: u32) -> SoftFramebuffer {
+    let n = (w * h).to_u64()
+    SoftFramebuffer {
+        w, h,
+        color_r: Vec.filled(n, 0.0f32),
+        color_g: Vec.filled(n, 0.0f32),
+        color_b: Vec.filled(n, 0.0f32),
+        bloom_r: Vec.filled(n, 0.0f32),
+        bloom_g: Vec.filled(n, 0.0f32),
+        bloom_b: Vec.filled(n, 0.0f32),
+        depth: Vec.filled(n, 1.0f32),
+        eye_mask: Vec.filled(n, 0.0f32),
+    }
+}
+
+/// Fill background with rich coastal azure sky gradient and soft horizon clouds.
+priv fn clear_meadow_sky(mut fb: SoftFramebuffer) {
+    let w = fb.w
+    let h = fb.h
+    let hf = h.to_f32()
+    let wf = w.to_f32()
+    let cloud_n = noise.Noise { seed: 77u32 }
+    for y in 0..h {
+        let v = y.to_f32() / hf
+        let t = std.f32.clamp(v / 0.56f32, 0.0f32, 1.0f32)
+        let grad = std.f32.pow(t, 0.92f32)
+        let base_r = std.f32.lerp(0.11f32, 0.44f32, grad)
+        let base_g = std.f32.lerp(0.24f32, 0.58f32, grad)
+        let base_b = std.f32.lerp(0.56f32, 0.80f32, grad)
+        let glow_band = std.f32.exp(-((v - 0.49f32) * (v - 0.49f32)) * 28.0f32) * 0.11f32
+        let row_off = (y * w).to_u64()
+        for x in 0..w {
+            let u = x.to_f32() / wf
+            let cloud = if v < 0.48f32 {
+                let cn = cloud_n.perlin2(u * 4.0f32 + 0.8f32, v * 7.2f32 - 0.3f32).value * 0.5f32 + 0.5f32
+                let cn2 = cloud_n.perlin2(u * 8.6f32 - 1.5f32, v * 14.0f32 + 0.4f32).value * 0.5f32 + 0.5f32
+                let wisp = smoothstep(0.56f32, 0.90f32, cn * 0.72f32 + cn2 * 0.28f32)
+                wisp * (1.0f32 - smoothstep(0.30f32, 0.48f32, v)) * 0.12f32
+            } else {
+                0.0f32
+            }
+            let idx = row_off + x.to_u64()
+            fb.color_r[idx] = base_r + glow_band * 0.96f32 + cloud
+            fb.color_g[idx] = base_g + glow_band * 0.92f32 + cloud
+            fb.color_b[idx] = base_b + glow_band * 0.85f32 + cloud * 1.04f32
+            fb.depth[idx] = 1.0f32
+        }
+    }
+}
+
+/// Fill background with sleek dark obsidian studio gradient for the randomized avatar picker grid.
+priv fn clear_studio_bg(mut fb: SoftFramebuffer) {
+    let w = fb.w
+    let h = fb.h
+    let hf = h.to_f32()
+    let wf = w.to_f32()
+    for y in 0..h {
+        let v = y.to_f32() / hf
+        let row_off = (y * w).to_u64()
+        for x in 0..w {
+            let u = x.to_f32() / wf
+            let dx = u - 0.5f32
+            let dy = (v - 0.46f32) * 1.1f32
+            let d2 = dx * dx + dy * dy
+            let spot = std.f32.exp(-d2 * 4.2f32)
+            let idx = row_off + x.to_u64()
+            fb.color_r[idx] = 0.011f32 + spot * 0.016f32
+            fb.color_g[idx] = 0.013f32 + spot * 0.018f32
+            fb.color_b[idx] = 0.019f32 + spot * 0.026f32
+            fb.depth[idx] = 1.0f32
+        }
+    }
+}
+
+/// Evaluate combined point-light illumination from glowing avatars at world position `p`.
+@inline
+priv fn eval_point_lights(lights: [PointLight], p: math.Vec3, n: math.Vec3, up_boost: f32) -> (f32, f32, f32) {
+    let lr = 0.0f32
+    let lg = 0.0f32
+    let lb = 0.0f32
+    let ln = lights.len()
+    for i in 0..ln {
+        let pl = lights[i]
+        let dx = f4_x(pl.pos_radius) - p.x
+        let dy = f4_y(pl.pos_radius) - p.y
+        let dz = f4_z(pl.pos_radius) - p.z
+        let rad = f4_w(pl.pos_radius)
+        let d2 = dx * dx + dy * dy + dz * dz
+        if d2 < rad * rad * 2.0f32 {
+            let dist = sqrt_pos(d2 + 0.06f32)
+            let fall = std.f32.clamp(1.0f32 - dist / (rad * 1.25f32), 0.0f32, 1.0f32)
+            let att = (fall * fall) / (0.45f32 + d2 * 1.15f32)
+            let inv_d = 1.0f32 / dist
+            let ndl = std.f32.clamp((n.x * dx + n.y * dy + n.z * dz) * inv_d, 0.0f32, 1.0f32)
+            let wrap = std.f32.clamp(ndl * 0.72f32 + up_boost, 0.0f32, 1.0f32)
+            let inten = f4_w(pl.color_intensity) * att * wrap
+            lr = lr + f4_x(pl.color_intensity) * inten
+            lg = lg + f4_y(pl.color_intensity) * inten
+            lb = lb + f4_z(pl.color_intensity) * inten
+        }
+    }
+    (lr, lg, lb)
+}
+
+/// Edge function for triangle rasterization (returns signed twice-area).
+@inline
+priv fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
+    (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+}
+
+/// Rasterize one shaded triangle into the HDR + bloom + Z-buffer.
+priv fn raster_tri(
+    mut fb: SoftFramebuffer,
+    sx0: f32, sy0: f32, sz0: f32, iw0: f32, r0: f32, g0: f32, b0: f32, er0: f32, eg0: f32, eb0: f32,
+    sx1: f32, sy1: f32, sz1: f32, iw1: f32, r1: f32, g1: f32, b1: f32, er1: f32, eg1: f32, eb1: f32,
+    sx2: f32, sy2: f32, sz2: f32, iw2: f32, r2: f32, g2: f32, b2: f32, er2: f32, eg2: f32, eb2: f32,
+    two_sided: bool,
+    is_eye_pupil: bool,
+) {
+    let area = edge(sx0, sy0, sx1, sy1, sx2, sy2)
+    if area == 0.0f32 { return }
+    if !two_sided && area < 0.0f32 { return }
+
+    let inv_area = 1.0f32 / area
+    let min_xf = std.f32.min(sx0, std.f32.min(sx1, sx2))
+    let max_xf = std.f32.max(sx0, std.f32.max(sx1, sx2))
+    let min_yf = std.f32.min(sy0, std.f32.min(sy1, sy2))
+    let max_yf = std.f32.max(sy0, std.f32.max(sy1, sy2))
+
+    let wf = (fb.w - 1u32).to_f32()
+    let hf = (fb.h - 1u32).to_f32()
+    if max_xf < 0.0f32 || min_xf > wf || max_yf < 0.0f32 || min_yf > hf { return }
+
+    let x0 = std.f32.clamp(std.f32.floor(min_xf), 0.0f32, wf).to_u32()
+    let x1 = std.f32.clamp(std.f32.ceil(max_xf), 0.0f32, wf).to_u32()
+    let y0 = std.f32.clamp(std.f32.floor(min_yf), 0.0f32, hf).to_u32()
+    let y1 = std.f32.clamp(std.f32.ceil(max_yf), 0.0f32, hf).to_u32()
+
+    let sign = if area > 0.0f32 { 1.0f32 } else { -1.0f32 }
+    let w_stride = fb.w
+
+    let py = y0
+    while py <= y1 {
+        let pcf_y = py.to_f32() + 0.5f32
+        let row_off = (py * w_stride).to_u64()
+        let px = x0
+        while px <= x1 {
+            let pcf_x = px.to_f32() + 0.5f32
+            let e0 = edge(sx1, sy1, sx2, sy2, pcf_x, pcf_y) * sign
+            let e1 = edge(sx2, sy2, sx0, sy0, pcf_x, pcf_y) * sign
+            let e2 = edge(sx0, sy0, sx1, sy1, pcf_x, pcf_y) * sign
+            if e0 >= 0.0f32 && e1 >= 0.0f32 && e2 >= 0.0f32 {
+                let w0 = (e0 * sign) * inv_area
+                let w1 = (e1 * sign) * inv_area
+                let w2 = (e2 * sign) * inv_area
+                let z = w0 * sz0 + w1 * sz1 + w2 * sz2
+                if z >= 0.0f32 && z < 1.0f32 {
+                    let idx = row_off + px.to_u64()
+                    if z < fb.depth[idx] {
+                        let iw = w0 * iw0 + w1 * iw1 + w2 * iw2
+                        let persp = if iw > 1.0e-6f32 { 1.0f32 / iw } else { 1.0f32 }
+                        let cr = (w0 * r0 * iw0 + w1 * r1 * iw1 + w2 * r2 * iw2) * persp
+                        let cg = (w0 * g0 * iw0 + w1 * g1 * iw1 + w2 * g2 * iw2) * persp
+                        let cb = (w0 * b0 * iw0 + w1 * b1 * iw1 + w2 * b2 * iw2) * persp
+                        let er = (w0 * er0 * iw0 + w1 * er1 * iw1 + w2 * er2 * iw2) * persp
+                        let eg = (w0 * eg0 * iw0 + w1 * eg1 * iw1 + w2 * eg2 * iw2) * persp
+                        let eb = (w0 * eb0 * iw0 + w1 * eb1 * iw1 + w2 * eb2 * iw2) * persp
+                        fb.depth[idx] = z
+                        fb.color_r[idx] = cr + er
+                        fb.color_g[idx] = cg + eg
+                        fb.color_b[idx] = cb + eb
+                        if is_eye_pupil {
+                            fb.eye_mask[idx] = 1.0f32
+                            fb.bloom_r[idx] = 0.0f32
+                            fb.bloom_g[idx] = 0.0f32
+                            fb.bloom_b[idx] = 0.0f32
+                        } else {
+                            fb.eye_mask[idx] = 0.0f32
+                            fb.bloom_r[idx] = er
+                            fb.bloom_g[idx] = eg
+                            fb.bloom_b[idx] = eb
+                        }
+                    }
+                }
+            }
+            px = px + 1u32
+        }
+        py = py + 1u32
+    }
+}
+
+/// Project a world position to `(valid, sx, sy, ndc_z, inv_w)`.
+@inline
+priv fn proj_v(vp: math.Mat4, p: math.Vec3, wf: f32, hf: f32) -> (bool, f32, f32, f32, f32) {
+    let c = vp.mul_vec4(p.extend(1.0f32))
+    if c.w <= 0.08f32 {
+        return (false, 0.0f32, 0.0f32, 2.0f32, 0.0f32)
+    }
+    let iw = 1.0f32 / c.w
+    let sx = (c.x * iw * 0.5f32 + 0.5f32) * wf
+    let sy = (0.5f32 - c.y * iw * 0.5f32) * hf
+    let sz = c.z * iw
+    (true, sx, sy, sz, iw)
+}
+
+/// Shade a character vertex with rich gummy-jewel color, crisp glossy highlights, Fresnel rim glow,
+/// and razor-sharp dark obsidian eyes.
+@inline
+priv fn shade_character_vertex(
+    albedo: math.Vec3, glow: math.Vec3, glow_int: f32,
+    world_p: math.Vec3, world_n: math.Vec3,
+    eye: math.Vec3, sun: math.Vec3,
+    mat_id: f32, v_shade: f32,
+) -> (f32, f32, f32, f32, f32, f32) {
+    let view_d = eye.sub(world_p).normalize_or_zero()
+    let ndl = std.f32.clamp(world_n.dot(sun), 0.0f32, 1.0f32)
+    let half_v = sun.add(view_d).normalize_or_zero()
+    let ndh = std.f32.clamp(world_n.dot(half_v), 0.0f32, 1.0f32)
+    let ndv = std.f32.clamp(world_n.dot(view_d), 0.0f32, 1.0f32)
+
+    if mat_id > 1.5f32 && mat_id < 2.5f32 {
+        // Pure crisp eye specular catchlight.
+        return (0.98f32, 0.99f32, 1.0f32, 0.18f32, 0.18f32, 0.18f32)
+    }
+    if mat_id > 0.5f32 && mat_id < 1.5f32 {
+        // Deep glossy obsidian pupil (kept un-washed by bloom!).
+        let spec = std.f32.pow(ndh, 64.0f32) * 0.55f32
+        return (0.01f32 + spec, 0.012f32 + spec, 0.018f32 + spec, 0.0f32, 0.0f32, 0.0f32)
+    }
+
+    // Richly saturated gummy-gel body or sprout leaf accent.
+    let tint_r = if mat_id > 2.5f32 { std.f32.lerp(albedo.x, 0.35f32, 0.25f32) } else { albedo.x }
+    let tint_g = if mat_id > 2.5f32 { std.f32.lerp(albedo.y, 0.98f32, 0.28f32) } else { albedo.y }
+    let tint_b = if mat_id > 2.5f32 { std.f32.lerp(albedo.z, 0.38f32, 0.20f32) } else { albedo.z }
+
+    let wrap_diff = 0.26f32 + 0.74f32 * ndl
+    let fresnel = std.f32.pow(1.0f32 - ndv, 2.35f32)
+    let spec = std.f32.pow(ndh, 36.0f32) * 0.85f32
+    let lower_ao = 0.58f32 + 0.42f32 * std.f32.clamp(world_n.y * 0.5f32 + 0.5f32, 0.0f32, 1.0f32)
+
+    // Deeply saturated body albedo (no over-exposure toward white!).
+    let cr = tint_r * 0.68f32 * wrap_diff * v_shade * lower_ao + spec * 0.9f32
+    let cg = tint_g * 0.68f32 * wrap_diff * v_shade * lower_ao + spec * 0.9f32
+    let cb = tint_b * 0.68f32 * wrap_diff * v_shade * lower_ao + spec * 0.95f32
+
+    // Luminous halo energy concentrated strongly along Fresnel rim so interior stays vivid!
+    let em_k = glow_int * (0.045f32 + fresnel * 0.42f32)
+    let er = glow.x * em_k
+    let eg = glow.y * em_k
+    let eb = glow.z * em_k
+    (cr, cg, cb, er, eg, eb)
+}
+
+/// Add silky radial outer glow halos around each glowing avatar without washing out eyes.
+priv fn stamp_avatar_halos(mut fb: SoftFramebuffer, vp: math.Mat4, lights: [PointLight], wf: f32, hf: f32, strength: f32) {
+    let ln = lights.len()
+    for i in 0..ln {
+        let pl = lights[i]
+        let center = math.Vec3.new(f4_x(pl.pos_radius), f4_y(pl.pos_radius), f4_z(pl.pos_radius))
+        let (ok, sx, sy, sz, _) = proj_v(vp, center, wf, hf)
+        if ok && sz >= 0.0f32 && sz < 1.0f32 {
+            let rad_world = f4_w(pl.pos_radius) * 0.52f32
+            let side_p = math.Vec3.new(center.x + rad_world, center.y, center.z)
+            let (_, rx_s, _, _, _) = proj_v(vp, side_p, wf, hf)
+            let rad_px = std.f32.clamp(std.f32.abs(rx_s - sx), 36.0f32, wf * 0.24f32)
+            let x0 = std.f32.clamp(std.f32.floor(sx - rad_px), 0.0f32, wf - 1.0f32).to_u32()
+            let x1 = std.f32.clamp(std.f32.ceil(sx + rad_px), 0.0f32, wf - 1.0f32).to_u32()
+            let y0 = std.f32.clamp(std.f32.floor(sy - rad_px), 0.0f32, hf - 1.0f32).to_u32()
+            let y1 = std.f32.clamp(std.f32.ceil(sy + rad_px), 0.0f32, hf - 1.0f32).to_u32()
+            let gr = f4_x(pl.color_intensity)
+            let gg = f4_y(pl.color_intensity)
+            let gb = f4_z(pl.color_intensity)
+            let gi = f4_w(pl.color_intensity) * strength
+            let inv_r2 = 1.0f32 / (rad_px * rad_px)
+            let py = y0
+            while py <= y1 {
+                let dy = py.to_f32() - sy
+                let row_off = (py * fb.w).to_u64()
+                let px = x0
+                while px <= x1 {
+                    let dx = px.to_f32() - sx
+                    let d2 = (dx * dx + dy * dy) * inv_r2
+                    if d2 < 1.0f32 {
+                        let idx = row_off + px.to_u64()
+                        if fb.eye_mask[idx] < 0.5f32 {
+                            // Favor halo OUTSIDE the silhouette so the avatar body stays saturated!
+                            let body_keep = if fb.depth[idx] < sz + 0.008f32 { 0.22f32 } else { 1.0f32 }
+                            let fall = std.f32.exp(-d2 * 4.8f32) * (1.0f32 - d2)
+                            let add = fall * gi * body_keep
+                            fb.bloom_r[idx] = fb.bloom_r[idx] + gr * add
+                            fb.bloom_g[idx] = fb.bloom_g[idx] + gg * add
+                            fb.bloom_b[idx] = fb.bloom_b[idx] + gb * add
+                        }
+                    }
+                    px = px + 1u32
+                }
+                py = py + 1u32
+            }
+        }
+    }
+}
+
+/// Draw a single mesh range with custom shading mode.
+priv fn raster_scene_mesh(
+    mut fb: SoftFramebuffer,
+    lib: MeshLibrary,
+    mr: MeshRange,
+    model: math.Mat4,
+    vp: math.Mat4,
+    eye: math.Vec3,
+    sun: math.Vec3,
+    lights: [PointLight],
+    wf: f32, hf: f32,
+    is_hills: bool,
+    is_terrain: bool,
+    is_avatar: bool,
+    albedo: math.Vec3,
+    glow: math.Vec3,
+    glow_int: f32,
+) {
+    let tri_count = mr.index_count / 3u32
+    let fog_r = 0.48f32
+    let fog_g = 0.62f32
+    let fog_b = 0.80f32
+    for t in 0..tri_count {
+        let base_i = (mr.first_index + t * 3u32).to_u64()
+        let i0 = lib.indices[base_i].to_u64()
+        let i1 = lib.indices[base_i + 1u64].to_u64()
+        let i2 = lib.indices[base_i + 2u64].to_u64()
+        let v0 = lib.vertices[i0]
+        let v1 = lib.vertices[i1]
+        let v2 = lib.vertices[i2]
+
+        let p0 = math.Vec3.new(f4_x(v0.pos_u), f4_y(v0.pos_u), f4_z(v0.pos_u))
+        let p1 = math.Vec3.new(f4_x(v1.pos_u), f4_y(v1.pos_u), f4_z(v1.pos_u))
+        let p2 = math.Vec3.new(f4_x(v2.pos_u), f4_y(v2.pos_u), f4_z(v2.pos_u))
+
+        let wp0 = if is_avatar { mat4_mul_pos(model, p0) } else { p0 }
+        let wp1 = if is_avatar { mat4_mul_pos(model, p1) } else { p1 }
+        let wp2 = if is_avatar { mat4_mul_pos(model, p2) } else { p2 }
+
+        let (ok0, sx0, sy0, sz0, iw0) = proj_v(vp, wp0, wf, hf)
+        let (ok1, sx1, sy1, sz1, iw1) = proj_v(vp, wp1, wf, hf)
+        let (ok2, sx2, sy2, sz2, iw2) = proj_v(vp, wp2, wf, hf)
+        if !ok0 || !ok1 || !ok2 { continue }
+
+        let n0 = math.Vec3.new(f4_x(v0.norm_v), f4_y(v0.norm_v), f4_z(v0.norm_v))
+        let n1 = math.Vec3.new(f4_x(v1.norm_v), f4_y(v1.norm_v), f4_z(v1.norm_v))
+        let n2 = math.Vec3.new(f4_x(v2.norm_v), f4_y(v2.norm_v), f4_z(v2.norm_v))
+
+        let m0 = f4_w(v0.color)
+        let is_eye = is_avatar && m0 > 0.5f32 && m0 < 1.5f32
+
+        let (cr0, cg0, cb0, er0, eg0, eb0) = if is_avatar {
+            let wn0 = mat4_mul_dir(model, n0)
+            shade_character_vertex(albedo, glow, glow_int, wp0, wn0, eye, sun, m0, f4_x(v0.color))
+        } else if is_hills {
+            let v_h = f4_y(v0.norm_v)
+            let layer_k = f4_w(v0.color)
+            let haze = 0.08f32 + layer_k * 0.28f32 + v_h * 0.12f32
+            (
+                std.f32.lerp(f4_x(v0.color) * 0.58f32, fog_r, haze),
+                std.f32.lerp(f4_y(v0.color) * 0.62f32, fog_g, haze),
+                std.f32.lerp(f4_z(v0.color) * 0.72f32, fog_b, haze),
+                0.0f32, 0.0f32, 0.0f32,
+            )
+        } else if is_terrain {
+            let ndl = 0.28f32 + 0.72f32 * std.f32.clamp(n0.dot(sun), 0.0f32, 1.0f32)
+            let (pr, pg, pb) = eval_point_lights(lights, wp0, n0, 0.45f32)
+            let dist = eye.distance(wp0)
+            let fog = smoothstep(9.5f32, 28.0f32, dist) * 0.72f32
+            let br = f4_x(v0.color) * 0.52f32 * ndl + pr * 0.18f32
+            let bg = f4_y(v0.color) * 0.62f32 * ndl + pg * 0.20f32
+            let bb = f4_z(v0.color) * 0.46f32 * ndl + pb * 0.18f32
+            (
+                std.f32.lerp(br, fog_r, fog),
+                std.f32.lerp(bg, fog_g, fog),
+                std.f32.lerp(bb, fog_b, fog),
+                pr * 0.03f32, pg * 0.03f32, pb * 0.03f32,
+            )
+        } else {
+            (f4_x(v0.color), f4_y(v0.color), f4_z(v0.color), 0.0f32, 0.0f32, 0.0f32)
+        }
+
+        let (cr1, cg1, cb1, er1, eg1, eb1) = if is_avatar {
+            let wn1 = mat4_mul_dir(model, n1)
+            shade_character_vertex(albedo, glow, glow_int, wp1, wn1, eye, sun, f4_w(v1.color), f4_x(v1.color))
+        } else if is_hills {
+            let v_h = f4_y(v1.norm_v)
+            let layer_k = f4_w(v1.color)
+            let haze = 0.08f32 + layer_k * 0.28f32 + v_h * 0.12f32
+            (
+                std.f32.lerp(f4_x(v1.color) * 0.58f32, fog_r, haze),
+                std.f32.lerp(f4_y(v1.color) * 0.62f32, fog_g, haze),
+                std.f32.lerp(f4_z(v1.color) * 0.72f32, fog_b, haze),
+                0.0f32, 0.0f32, 0.0f32,
+            )
+        } else if is_terrain {
+            let ndl = 0.28f32 + 0.72f32 * std.f32.clamp(n1.dot(sun), 0.0f32, 1.0f32)
+            let (pr, pg, pb) = eval_point_lights(lights, wp1, n1, 0.45f32)
+            let dist = eye.distance(wp1)
+            let fog = smoothstep(9.5f32, 28.0f32, dist) * 0.72f32
+            let br = f4_x(v1.color) * 0.52f32 * ndl + pr * 0.18f32
+            let bg = f4_y(v1.color) * 0.62f32 * ndl + pg * 0.20f32
+            let bb = f4_z(v1.color) * 0.46f32 * ndl + pb * 0.18f32
+            (
+                std.f32.lerp(br, fog_r, fog),
+                std.f32.lerp(bg, fog_g, fog),
+                std.f32.lerp(bb, fog_b, fog),
+                pr * 0.03f32, pg * 0.03f32, pb * 0.03f32,
+            )
+        } else {
+            (f4_x(v1.color), f4_y(v1.color), f4_z(v1.color), 0.0f32, 0.0f32, 0.0f32)
+        }
+
+        let (cr2, cg2, cb2, er2, eg2, eb2) = if is_avatar {
+            let wn2 = mat4_mul_dir(model, n2)
+            shade_character_vertex(albedo, glow, glow_int, wp2, wn2, eye, sun, f4_w(v2.color), f4_x(v2.color))
+        } else if is_hills {
+            let v_h = f4_y(v2.norm_v)
+            let layer_k = f4_w(v2.color)
+            let haze = 0.08f32 + layer_k * 0.28f32 + v_h * 0.12f32
+            (
+                std.f32.lerp(f4_x(v2.color) * 0.58f32, fog_r, haze),
+                std.f32.lerp(f4_y(v2.color) * 0.62f32, fog_g, haze),
+                std.f32.lerp(f4_z(v2.color) * 0.72f32, fog_b, haze),
+                0.0f32, 0.0f32, 0.0f32,
+            )
+        } else if is_terrain {
+            let ndl = 0.28f32 + 0.72f32 * std.f32.clamp(n2.dot(sun), 0.0f32, 1.0f32)
+            let (pr, pg, pb) = eval_point_lights(lights, wp2, n2, 0.45f32)
+            let dist = eye.distance(wp2)
+            let fog = smoothstep(9.5f32, 28.0f32, dist) * 0.72f32
+            let br = f4_x(v2.color) * 0.52f32 * ndl + pr * 0.18f32
+            let bg = f4_y(v2.color) * 0.62f32 * ndl + pg * 0.20f32
+            let bb = f4_z(v2.color) * 0.46f32 * ndl + pb * 0.18f32
+            (
+                std.f32.lerp(br, fog_r, fog),
+                std.f32.lerp(bg, fog_g, fog),
+                std.f32.lerp(bb, fog_b, fog),
+                pr * 0.03f32, pg * 0.03f32, pb * 0.03f32,
+            )
+        } else {
+            (f4_x(v2.color), f4_y(v2.color), f4_z(v2.color), 0.0f32, 0.0f32, 0.0f32)
+        }
+
+        raster_tri(
+            mut fb,
+            sx0, sy0, sz0, iw0, cr0, cg0, cb0, er0, eg0, eb0,
+            sx1, sy1, sz1, iw1, cr1, cg1, cb1, er1, eg1, eb1,
+            sx2, sy2, sz2, iw2, cr2, cg2, cb2, er2, eg2, eb2,
+            is_hills,
+            is_eye,
+        )
+    }
+}
+
+/// Lush screen-space rasterizer for curved wind-swaying grass blades and crisp white wildflowers.
+priv fn raster_grass_and_flowers(
+    mut fb: SoftFramebuffer,
+    instances: [GrassInstance],
+    vp: math.Mat4,
+    eye: math.Vec3,
+    lights: [PointLight],
+    time_sec: f32,
+    wind: f32,
+    wf: f32,
+    hf: f32,
+) {
+    let up = math.Vec3.Y
+    let fog_r = 0.44f32
+    let fog_g = 0.58f32
+    let fog_b = 0.78f32
+    let count = instances.len()
+    for i in 0..count {
+        let g = instances[i]
+        let wx = f4_x(g.pos_scale)
+        let wy = f4_y(g.pos_scale)
+        let wz = f4_z(g.pos_scale)
+        let sc = f4_w(g.pos_scale)
+        let lean_x = f4_x(g.dir_phase_kind)
+        let lean_z = f4_y(g.dir_phase_kind)
+        let phase = f4_z(g.dir_phase_kind)
+        let kind = f4_w(g.dir_phase_kind)
+
+        let base_p = math.Vec3.new(wx, wy, wz)
+        let dist = eye.distance(base_p)
+        if dist > 21.0f32 { continue }
+
+        let sway = std.f32.sin(time_sec * 1.9f32 + wx * 0.45f32 + wz * 0.35f32 + phase) * 0.14f32 * wind
+        let tip_h = if kind < 0.5f32 { 0.48f32 * sc } else { 0.30f32 * sc }
+        let tip_p = math.Vec3.new(wx + (lean_x + sway) * sc, wy + tip_h, wz + lean_z * 0.5f32 * sc)
+
+        let (ok_b, bsx, bsy, bsz, biw) = proj_v(vp, base_p, wf, hf)
+        let (ok_t, tsx, tsy, tsz, tiw) = proj_v(vp, tip_p, wf, hf)
+        if !ok_b || !ok_t || bsz < 0.0f32 || bsz >= 1.0f32 { continue }
+
+        // Keep foreground razor-sharp; gentle atmospheric fade starts beyond 10.5m.
+        let fog = smoothstep(10.5f32, 24.0f32, dist) * 0.55f32
+        let (pr, pg, pb) = eval_point_lights(lights, base_p, up, 0.72f32)
+
+        if kind < 0.5f32 {
+            let half_w = std.f32.clamp(3.3f32 * sc * biw * (hf / 380.0f32), 1.0f32, 6.2f32)
+            let shade_var = 0.74f32 + 0.42f32 * std.f32.sin(phase * 3.0f32)
+            let br = std.f32.lerp(0.025f32 + pr * 0.12f32, fog_r, fog)
+            let bg = std.f32.lerp(0.095f32 + pg * 0.15f32, fog_g, fog)
+            let bb = std.f32.lerp(0.012f32 + pb * 0.12f32, fog_b, fog)
+            let tr = std.f32.lerp(0.16f32 * shade_var + pr * 0.28f32, fog_r, fog)
+            let tg = std.f32.lerp(0.36f32 * shade_var + pg * 0.30f32, fog_g, fog)
+            let tb = std.f32.lerp(0.045f32 * shade_var + pb * 0.26f32, fog_b, fog)
+            raster_tri(
+                mut fb,
+                bsx - half_w, bsy, bsz, biw, br, bg, bb, pr * 0.02f32, pg * 0.02f32, pb * 0.02f32,
+                bsx + half_w, bsy, bsz, biw, br, bg, bb, pr * 0.02f32, pg * 0.02f32, pb * 0.02f32,
+                tsx, tsy, tsz, tiw, tr, tg, tb, pr * 0.05f32, pg * 0.05f32, pb * 0.05f32,
+                true,
+                false,
+            )
+        } else {
+            // Crisp sparkling white wildflower daisy with warm golden center.
+            let f_rad = std.f32.clamp(7.0f32 * sc * tiw * (hf / 380.0f32), 2.1f32, 13.5f32)
+            let x0 = std.f32.clamp(std.f32.floor(tsx - f_rad), 0.0f32, wf - 1.0f32).to_u32()
+            let x1 = std.f32.clamp(std.f32.ceil(tsx + f_rad), 0.0f32, wf - 1.0f32).to_u32()
+            let y0 = std.f32.clamp(std.f32.floor(tsy - f_rad * 0.72f32), 0.0f32, hf - 1.0f32).to_u32()
+            let y1 = std.f32.clamp(std.f32.ceil(tsy + f_rad * 0.72f32), 0.0f32, hf - 1.0f32).to_u32()
+            let is_warm = kind > 1.5f32
+            let petal_r = std.f32.lerp((if is_warm { 0.96f32 } else { 0.92f32 }) + pr * 0.25f32, fog_r, fog * 0.6f32)
+            let petal_g = std.f32.lerp((if is_warm { 0.92f32 } else { 0.94f32 }) + pg * 0.25f32, fog_g, fog * 0.6f32)
+            let petal_b = std.f32.lerp((if is_warm { 0.78f32 } else { 0.96f32 }) + pb * 0.25f32, fog_b, fog * 0.6f32)
+            let z_flower = tsz - 0.0005f32
+            let py = y0
+            while py <= y1 {
+                let dy = (py.to_f32() - tsy) / (f_rad * 0.72f32)
+                let row_off = (py * fb.w).to_u64()
+                let px = x0
+                while px <= x1 {
+                    let dx = (px.to_f32() - tsx) / f_rad
+                    let r2 = dx * dx + dy * dy
+                    if r2 <= 1.0f32 {
+                        let ang = std.f32.atan2(dy, dx)
+                        let petal_edge = 0.72f32 + 0.28f32 * std.f32.cos(ang * 5.0f32 + phase)
+                        if r2 <= petal_edge * petal_edge {
+                            let idx = row_off + px.to_u64()
+                            if z_flower < fb.depth[idx] {
+                                fb.depth[idx] = z_flower
+                                fb.eye_mask[idx] = 0.0f32
+                                if r2 < 0.16f32 {
+                                    fb.color_r[idx] = 0.98f32
+                                    fb.color_g[idx] = 0.72f32
+                                    fb.color_b[idx] = 0.10f32
+                                } else {
+                                    fb.color_r[idx] = petal_r
+                                    fb.color_g[idx] = petal_g
+                                    fb.color_b[idx] = petal_b
+                                }
+                            }
+                        }
+                    }
+                    px = px + 1u32
+                }
+                py = py + 1u32
+            }
+        }
+    }
+}
+
+/// One separable box-blur iteration (horizontal then vertical). Three passes approximate a silky Gaussian.
+priv fn box_blur_pass(
+    src_r: [f32], src_g: [f32], src_b: [f32],
+    mut tmp_r: Vec<f32>, mut tmp_g: Vec<f32>, mut tmp_b: Vec<f32>,
+    mut dst_r: Vec<f32>, mut dst_g: Vec<f32>, mut dst_b: Vec<f32>,
+    hw: u32, hh: u32, rad: i32,
+) {
+    let inv_k = 1.0f32 / (2 * rad + 1).to_f32()
+    for y in 0..hh {
+        let row = (y * hw).to_u64()
+        for x in 0..hw {
+            let sr = 0.0f32
+            let sg = 0.0f32
+            let sb = 0.0f32
+            let k = -rad
+            while k <= rad {
+                let cx = std.num.clamp(x.to_i32() + k, 0i32, hw.to_i32() - 1i32).to_u64()
+                let idx = row + cx
+                sr = sr + src_r[idx]
+                sg = sg + src_g[idx]
+                sb = sb + src_b[idx]
+                k = k + 1i32
+            }
+            let di = row + x.to_u64()
+            tmp_r[di] = sr * inv_k
+            tmp_g[di] = sg * inv_k
+            tmp_b[di] = sb * inv_k
+        }
+    }
+    for y in 0..hh {
+        for x in 0..hw {
+            let sr = 0.0f32
+            let sg = 0.0f32
+            let sb = 0.0f32
+            let k = -rad
+            while k <= rad {
+                let cy = std.num.clamp(y.to_i32() + k, 0i32, hh.to_i32() - 1i32).to_u64()
+                let idx = cy * hw.to_u64() + x.to_u64()
+                sr = sr + tmp_r[idx]
+                sg = sg + tmp_g[idx]
+                sb = sb + tmp_b[idx]
+                k = k + 1i32
+            }
+            let di = (y * hw + x).to_u64()
+            dst_r[di] = sr * inv_k
+            dst_g[di] = sg * inv_k
+            dst_b[di] = sb * inv_k
+        }
+    }
+}
+
+/// Apply 3-pass separable Gaussian-approximating bloom, ACES Filmic tonemap, vignette, and sRGB encode.
+priv fn postprocess_to_image(fb: SoftFramebuffer, exposure: f32, bloom_strength: f32, vignette: f32) -> image.Image {
+    let w = fb.w
+    let h = fb.h
+    let n = (w * h).to_u64()
+    let hw = std.num.max(w / 2u32, 1u32)
+    let hh = std.num.max(h / 2u32, 1u32)
+    let hn = (hw * hh).to_u64()
+    let b0r = Vec.filled(hn, 0.0f32)
+    let b0g = Vec.filled(hn, 0.0f32)
+    let b0b = Vec.filled(hn, 0.0f32)
+    let tmp_r = Vec.filled(hn, 0.0f32)
+    let tmp_g = Vec.filled(hn, 0.0f32)
+    let tmp_b = Vec.filled(hn, 0.0f32)
+    let b1r = Vec.filled(hn, 0.0f32)
+    let b1g = Vec.filled(hn, 0.0f32)
+    let b1b = Vec.filled(hn, 0.0f32)
+
+    for y in 0..hh {
+        let sy = std.num.min(y * 2u32, h - 1u32)
+        for x in 0..hw {
+            let sx = std.num.min(x * 2u32, w - 1u32)
+            let s0 = (sy * w + sx).to_u64()
+            let s1 = (sy * w + std.num.min(sx + 1u32, w - 1u32)).to_u64()
+            let s2 = (std.num.min(sy + 1u32, h - 1u32) * w + sx).to_u64()
+            let s3 = (std.num.min(sy + 1u32, h - 1u32) * w + std.num.min(sx + 1u32, w - 1u32)).to_u64()
+            let di = (y * hw + x).to_u64()
+            b0r[di] = (fb.bloom_r[s0] + fb.bloom_r[s1] + fb.bloom_r[s2] + fb.bloom_r[s3]) * 0.25f32
+            b0g[di] = (fb.bloom_g[s0] + fb.bloom_g[s1] + fb.bloom_g[s2] + fb.bloom_g[s3]) * 0.25f32
+            b0b[di] = (fb.bloom_b[s0] + fb.bloom_b[s1] + fb.bloom_b[s2] + fb.bloom_b[s3]) * 0.25f32
+        }
+    }
+
+    // 3 iterations of radius 5 -> silky isotropic circular Gaussian bloom!
+    box_blur_pass(b0r.view_of(), b0g.view_of(), b0b.view_of(), mut tmp_r, mut tmp_g, mut tmp_b, mut b1r, mut b1g, mut b1b, hw, hh, 5i32)
+    box_blur_pass(b1r.view_of(), b1g.view_of(), b1b.view_of(), mut tmp_r, mut tmp_g, mut tmp_b, mut b0r, mut b0g, mut b0b, hw, hh, 5i32)
+    box_blur_pass(b0r.view_of(), b0g.view_of(), b0b.view_of(), mut tmp_r, mut tmp_g, mut tmp_b, mut b1r, mut b1g, mut b1b, hw, hh, 6i32)
+
+    let pixels = Vec.with_capacity<u8>(n * 4u64)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    for y in 0..h {
+        let vy = (y.to_f32() / hf) - 0.5f32
+        let hy = std.num.min(y / 2u32, hh - 1u32).to_u64()
+        let row = (y * w).to_u64()
+        for x in 0..w {
+            let vx = (x.to_f32() / wf) - 0.5f32
+            let d2 = vx * vx + vy * vy
+            let vig = 1.0f32 - vignette * d2
+            let hx = std.num.min(x / 2u32, hw - 1u32).to_u64()
+            let bi = hy * hw.to_u64() + hx
+            let idx = row + x.to_u64()
+            // Protect dark glossy eye pupils from bloom veil so faces stay razor sharp!
+            let eye_att = 1.0f32 - fb.eye_mask[idx] * 0.94f32
+            let br_k = bloom_strength * eye_att
+            let r = aces_tonemap((fb.color_r[idx] + b1r[bi] * br_k) * exposure * vig)
+            let g = aces_tonemap((fb.color_g[idx] + b1g[bi] * br_k) * exposure * vig)
+            let b = aces_tonemap((fb.color_b[idx] + b1b[bi] * br_k) * exposure * vig)
+            pixels.push(color.to_srgb_u8(r))
+            pixels.push(color.to_srgb_u8(g))
+            pixels.push(color.to_srgb_u8(b))
+            pixels.push(255u8)
+        }
+    }
+
+    image.Image { w, h, pixels }
+}
+
+/// Render the full meadow onboarding scene into an `image.Image`.
+pub fn render_meadow_image(scene: Scene, fb_frame: FrameBuffers) -> image.Image {
+    let w = scene.viewport_w
+    let h = scene.viewport_h
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let fb = soft_fb_new(w, h)
+    clear_meadow_sky(mut fb)
+
+    let vp = camera_view_proj(scene.camera)
+    let eye = camera_eye(scene.camera)
+    let sun = math.Vec3.new(0.42f32, 0.72f32, 0.55f32).normalize_or_zero()
+    let lights = fb_frame.point_lights.view_of()
+
+    // 1. Distant misty hills.
+    let hills_r = scene.meshes.ranges[MESH_DISTANT_HILLS.to_u64()]
+    raster_scene_mesh(
+        mut fb, scene.meshes, hills_r, math.Mat4.IDENTITY, vp, eye, sun, lights, wf, hf,
+        true, false, false, math.Vec3.ONE, math.Vec3.ZERO, 0.0f32,
+    )
+
+    // 2. Rolling meadow terrain with dynamic avatar light pools.
+    let ter_r = scene.meshes.ranges[MESH_TERRAIN.to_u64()]
+    raster_scene_mesh(
+        mut fb, scene.meshes, ter_r, math.Mat4.IDENTITY, vp, eye, sun, lights, wf, hf,
+        false, true, false, math.Vec3.ONE, math.Vec3.ZERO, 0.0f32,
+    )
+
+    // 3. Instanced lush grass blades & white wildflower daisies.
+    raster_grass_and_flowers(
+        mut fb, fb_frame.grass_instances.view_of(), vp, eye, lights,
+        scene.time_sec, scene.wind_strength, wf, hf,
+    )
+
+    // 4. Stylized glowing avatars with glossy eyes and Fresnel aura.
+    let av_count = scene.avatars.len()
+    for i in 0..av_count {
+        let av = scene.avatars[i]
+        let mesh_id = archetype_mesh_id(av.archetype)
+        let mr = scene.meshes.ranges[mesh_id.to_u64()]
+        let model = avatar_world_matrix(av)
+        let albedo = math.Vec3.new(av.albedo_r, av.albedo_g, av.albedo_b)
+        let glow = math.Vec3.new(av.glow_r, av.glow_g, av.glow_b)
+        let talk_boost = 1.0f32 + 0.16f32 * av.talk_energy.x
+        raster_scene_mesh(
+            mut fb, scene.meshes, mr, model, vp, eye, sun, lights, wf, hf,
+            false, false, true, albedo, glow, av.glow_intensity * talk_boost,
+        )
+    }
+
+    // 5. Soft radiant bloom halos around each glowing character.
+    stamp_avatar_halos(mut fb, vp, lights, wf, hf, 0.16f32)
+
+    postprocess_to_image(fb, 1.02f32, 0.78f32, 0.30f32)
+}
+
+/// Render a crisp 5x3 studio gallery of 15 randomized glowing 3D avatars.
+pub fn render_avatar_grid_image(seed: u64, width: u32, height: u32) -> image.Image {
+    let w = std.num.max(width, 64u32)
+    let h = std.num.max(height, 64u32)
+    let wf = w.to_f32()
+    let hf = h.to_f32()
+    let fb = soft_fb_new(w, h)
+    clear_studio_bg(mut fb)
+
+    let meshes = build_default_mesh_library()
+    let eye = math.Vec3.new(0.0f32, 0.45f32, 10.6f32)
+    let view = math.Mat4.look_at_rh(eye, math.Vec3.new(0.0f32, 0.0f32, 0.0f32), math.Vec3.Y)
+    let proj = math.Mat4.perspective_rh_zo(0.58f32, wf / hf, 0.1f32, 50.0f32)
+    let vp = proj.mul(view)
+    let sun = math.Vec3.new(0.35f32, 0.68f32, 0.64f32).normalize_or_zero()
+    let lights = Vec.with_capacity<PointLight>(16u64)
+
+    let cols = 5u32
+    let rows = 3u32
+    for r in 0..rows {
+        for c in 0..cols {
+            let idx = r * cols + c
+            let iu = idx.to_u64()
+            let arch = (idx + (hash01(seed, iu, 1u64) * 5.0f32).to_u32()) % 5u32
+            let col_idx = idx + (hash01(seed, iu, 2u64) * 10.0f32).to_u32()
+            let (cr, cg, cb) = avatar_palette_color(col_idx)
+            let px = (c.to_f32() - 2.0f32) * 2.08f32
+            let py = (1.0f32 - r.to_f32()) * 1.88f32 - 0.46f32
+            let yaw = (hash01(seed, iu, 3u64) - 0.5f32) * 0.48f32
+            let sc = 1.04f32 + hash01(seed, iu, 4u64) * 0.15f32
+            let model = math.Mat4.from_scale_rotation_translation(
+                math.Vec3.splat(sc),
+                math.Quat.from_rotation_y(yaw),
+                math.Vec3.new(px, py, 0.0f32),
+            )
+            let mr = meshes.ranges[archetype_mesh_id(arch).to_u64()]
+            let albedo = math.Vec3.new(cr * 0.90f32, cg * 0.90f32, cb * 0.90f32)
+            let glow = math.Vec3.new(cr, cg, cb)
+            raster_scene_mesh(
+                mut fb, meshes, mr, model, vp, eye, sun, lights.view_of(), wf, hf,
+                false, false, true, albedo, glow, 2.15f32,
+            )
+            lights.push(PointLight {
+                pos_radius: f4(px, py + 0.48f32, 0.0f32, 2.0f32),
+                color_intensity: f4(cr, cg, cb, 1.95f32),
+            })
+        }
+    }
+
+    stamp_avatar_halos(mut fb, vp, lights.view_of(), wf, hf, 0.14f32)
+    postprocess_to_image(fb, 1.06f32, 0.72f32, 0.46f32)
+}
+
+/// Encode an `image.Image` as PNG and write it to `out_path`.
+pub fn write_image_png(img: image.Image, out_path: str) needs { std.sys.Fs } fails { image.Error, std.sys.IoError } {
+    let png_bytes = image.png_encode(img)?
+    std.sys.Fs.write(out_path, png_bytes)?
+}

@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_LINUX_X64_SHA256: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+
+jobs:
+  linux:
+    name: Linux (check, test, codegen, C host, WASM, render)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain dependencies (lld, clang)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld clang
+
+      - name: Install Blood v${{ env.BLOOD_VERSION }} (SHA-256 verified)
+        run: |
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${archive}"
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          curl -fsSL --retry 3 -o "$tmpdir/$archive" "$url"
+          echo "${BLOOD_LINUX_X64_SHA256}  $tmpdir/$archive" | sha256sum -c -
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$tmpdir/$archive" -C "$HOME/.local/blood"
+          chmod +x "$HOME/.local/blood/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+          "$HOME/.local/blood/blood" --version
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Typecheck and ownership verify
+        run: blood check
+
+      - name: Run release test suite
+        run: blood test --release
+
+      - name: Check ABI codegen drift (excluding crimson.h)
+        run: |
+          rm -rf /tmp/cg
+          blood run --release -- codegen --out-dir /tmp/cg
+          diff -ru --exclude=crimson.h generated/ /tmp/cg
+
+      - name: Build staticlib and run C11 smoke host
+        run: |
+          mkdir -p build
+          blood build --release --emit staticlib --emit-header build/crimson.h -o build/libcrimson.a
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Igenerated c-host/smoke_host.c build/libcrimson.a -lm -lpthread -ldl -o build/smoke_host
+          ./build/smoke_host
+
+      - name: Build wasm32-unknown-unknown module
+        run: |
+          mkdir -p build
+          blood build --release --emit cdylib --target wasm32-unknown-unknown -o build/crimson.wasm
+          ls -lh build/crimson.wasm
+          echo "gzipped bytes: $(gzip -c build/crimson.wasm | wc -c)"
+
+      - name: Verify WASM exports in Node.js
+        run: |
+          node -e '
+            const fs = require("fs");
+            const bytes = fs.readFileSync("build/crimson.wasm");
+            const mod = new WebAssembly.Module(bytes);
+            const imports = WebAssembly.Module.imports(mod);
+            if (imports.length !== 0) {
+              throw new Error("Expected zero WASM imports, got: " + JSON.stringify(imports));
+            }
+            const exports = new Set(WebAssembly.Module.exports(mod).map(e => e.name));
+            const required = [
+              "memory",
+              "blood_alloc",
+              "blood_free",
+              "crimson_create",
+              "crimson_destroy",
+              "crimson_resize",
+              "crimson_step",
+              "crimson_set_pointer",
+              "crimson_orbit_camera",
+              "crimson_set_onboarding_step",
+              "crimson_trigger_talk",
+              "crimson_randomize_avatars",
+              "crimson_vertex_count",
+              "crimson_copy_vertices",
+              "crimson_index_count",
+              "crimson_copy_indices",
+              "crimson_mesh_instance_count",
+              "crimson_copy_mesh_instances",
+              "crimson_grass_instance_count",
+              "crimson_copy_grass_instances",
+              "crimson_point_light_count",
+              "crimson_copy_point_lights",
+              "crimson_draw_command_count",
+              "crimson_copy_draw_commands",
+              "crimson_anchor_count",
+              "crimson_copy_anchors",
+              "crimson_copy_anchor_colors",
+              "crimson_copy_frame_uniforms",
+              "crimson_copy_stats",
+            ];
+            const missing = required.filter(name => !exports.has(name));
+            if (missing.length > 0) {
+              throw new Error("Missing WASM exports: " + missing.join(", "));
+            }
+            console.log("WASM export check ok:", exports.size, "exports, 0 imports");
+          '
+
+      - name: Headless PNG render smoke check
+        run: |
+          blood run --release -- render --out /tmp/meadow_smoke.png --width 320 --height 180
+          node -e '
+            const fs = require("fs");
+            const buf = fs.readFileSync("/tmp/meadow_smoke.png");
+            const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+            if (buf.length < 1024 || !sig.every((b, i) => buf[i] === b)) {
+              throw new Error("Invalid PNG render output (bytes=" + buf.length + ")");
+            }
+            console.log("PNG render smoke check ok:", buf.length, "bytes");
+          '

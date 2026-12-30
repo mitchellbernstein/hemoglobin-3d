@@ -1,0 +1,63 @@
+/// Tests for right-handed [0, 1] projections, frustum plane extraction, AABB culling, and screen anchors.
+namespace crimson
+
+test "camera frustum accepts origin clearing and rejects far behind camera" {
+    let scene = scene_new(1280u32, 720u32, 1u64, 64u32, 16u32)
+    let vp = camera_view_proj(scene.camera)
+    let f = frustum_from_view_proj(vp)
+
+    // Center trio area should be inside the frustum.
+    let center_box = math.Aabb.new(
+        math.Vec3.new(-2.0f32, -0.5f32, -1.0f32),
+        math.Vec3.new(2.0f32, 2.0f32, 1.0f32),
+    )
+    assert frustum_intersects_aabb(f, center_box)
+
+    // Box behind the camera (+Z > 15) must be culled.
+    let behind_box = math.Aabb.new(
+        math.Vec3.new(-1.0f32, 0.0f32, 15.0f32),
+        math.Vec3.new(1.0f32, 2.0f32, 18.0f32),
+    )
+    assert !frustum_intersects_aabb(f, behind_box)
+
+    // Box far to the right must be culled.
+    let far_right = math.Aabb.new(
+        math.Vec3.new(40.0f32, 0.0f32, -2.0f32),
+        math.Vec3.new(44.0f32, 2.0f32, 2.0f32),
+    )
+    assert !frustum_intersects_aabb(f, far_right)
+
+    // Empty AABB is always culled.
+    assert !frustum_intersects_aabb(f, math.Aabb.EMPTY)
+}
+
+test "projected head anchors stay inside 1280x720 viewport for default trio" {
+    let scene = scene_new(1280u32, 720u32, 42u64, 128u32, 32u32)
+    let fb = frame_buffers_new(200u32, 3u32)
+    compile_frame(scene, mut fb)
+    assert fb.screen_anchors.len() == 3u64
+    for i in 0..3u64 {
+        let a = fb.screen_anchors[i]
+        assert a.visible == 1u32
+        assert a.screen_x > 0.0f32 && a.screen_x < 1280.0f32
+        assert a.screen_y > 0.0f32 && a.screen_y < 720.0f32
+        assert a.ndc_depth >= 0.0f32 && a.ndc_depth <= 1.0f32
+    }
+}
+
+test "sqrt_pos matches expected roots within tolerance" (seed: u64, mut random: std.Tape) {
+    let pick = random.pick(10000u64) + 1u64
+    let x = pick.to_f32() * 0.01f32
+    let r = sqrt_pos(x)
+    let diff = std.f32.abs(r * r - x)
+    assert diff < 0.001f32
+}
+
+test "terrain_height matches finite-difference normal pointing upward" (seed: u64, mut random: std.Tape) {
+    let rx = (random.pick(2000u64).to_f32() - 1000.0f32) * 0.02f32
+    let rz = (random.pick(2000u64).to_f32() - 1000.0f32) * 0.02f32
+    let n = terrain_normal(rx, rz)
+    assert n.y > 0.35f32
+    let len = sqrt_pos(n.dot(n))
+    assert std.f32.abs(len - 1.0f32) < 0.01f32
+}
