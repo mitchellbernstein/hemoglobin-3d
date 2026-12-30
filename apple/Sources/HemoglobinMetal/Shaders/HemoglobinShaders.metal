@@ -417,52 +417,74 @@ static inline float hgPhase(float mu, float g) {
 static inline float3 computeSkyAir(float3 rayDir, float3 sunDir, float3 zenith, float3 horizonIn) {
     float3 rd = safeNormalize(rayDir);
     float mu = clamp(dot(rd, sunDir), -1.0f, 1.0f);
-    float y = rd.y + 0.032f;
-    float fall = sqrt(0.0014f + y * y);
-    float3 azureMid = mix(zenith * 1.35f + float3(0.02f, 0.14f, 0.24f), float3(0.15f, 0.42f, 0.88f), 0.55f);
-    float3 sunHorizon = horizonIn * float3(1.14f, 0.90f, 0.68f);
-    float3 antiHorizon = mix(float3(0.42f, 0.52f, 0.80f), horizonIn * float3(0.82f, 0.72f, 0.86f), 0.48f);
+    float y = rd.y + 0.025f;
+    float fall = sqrt(0.0018f + y * y);
+    float3 azureMid = mix(zenith * 1.25f + float3(0.04f, 0.16f, 0.26f), float3(0.20f, 0.50f, 0.92f), 0.55f);
+    float3 sunHorizon = horizonIn * float3(1.06f, 0.98f, 0.88f);
+    float3 antiHorizon = mix(float3(0.46f, 0.62f, 0.90f), horizonIn * float3(0.86f, 0.88f, 0.95f), 0.45f);
     float3 horizon = mix(antiHorizon, sunHorizon, smoothstep(-0.35f, 0.85f, mu));
 
-    float band = exp(-5.6f * fall);
-    float3 upper = mix(zenith, azureMid, exp(-2.4f * max(y, 0.0f)));
+    float band = exp(-6.0f * fall);
+    float3 upper = mix(zenith, azureMid, exp(-2.2f * max(y, 0.0f)));
     float3 high = mix(upper, horizon, band);
-    float3 low = mix(SKY_BELOW, horizon, exp(-5.2f * fall));
-    float3 air = mix(low, high, smoothstep(-0.09f, 0.06f, y));
+    float3 low = mix(SKY_BELOW, horizon, exp(-5.0f * fall));
+    float3 air = mix(low, high, smoothstep(-0.08f, 0.05f, y));
 
     float a = max(0.0f, 1.0f - mu);
-    air += SUN_DIRECT * (0.055f * exp(-3.4f * a) + 0.22f * exp(-20.0f * a));
-    air += float3(0.36f, 0.18f, 0.08f) * (exp(-14.0f * abs(y)) * smoothstep(-0.2f, 0.9f, mu) * 0.42f);
+    air += SUN_DIRECT * (0.040f * exp(-3.8f * a) + 0.16f * exp(-22.0f * a));
+    air += float3(0.22f, 0.16f, 0.09f) * (exp(-16.0f * abs(y)) * smoothstep(-0.15f, 0.9f, mu) * 0.26f);
     return max(air, float3(0.0f));
 }
 
+static inline float4 evalAerialHaze(float dist, float worldY, float3 rd, float3 sunDir, float3 air) {
+    float dEff = max(dist - 26.0f, 0.0f);
+    float aerial = 1.0f - exp(-dEff * 0.0054f);
+    float mistDist = smoothstep(65.0f, 175.0f, dist);
+    float valleyMist = exp(-max(worldY + 0.4f, 0.0f) * 0.16f) * mistDist * 0.24f;
+    float hazeAmt = clamp(aerial * 0.82f + valleyMist, 0.0f, 0.78f);
+    float sunDot = clamp(dot(rd, sunDir), 0.0f, 1.0f);
+    float sunGlow = safePow(sunDot, 3.0f) * 0.34f;
+    float3 hazeCol = mix(float3(0.36f, 0.56f, 0.90f), air * 0.98f + float3(0.05f, 0.05f, 0.04f), sunGlow + 0.20f);
+    return float4(hazeCol, hazeAmt);
+}
+
 static inline float4 hoverCloudCenter(uint idx, float timeSec) {
-    float3 base = float3(-4.8f, 3.65f, -9.0f);
-    float rx = 1.85f;
+    float3 base = float3(-38.0f, 14.2f, -62.0f);
+    float rx = 11.0f;
     float ph = 0.4f;
     if (idx == 1u) {
-        base = float3(3.9f, 3.85f, -9.4f);
-        rx = 2.05f;
-        ph = 1.9f;
+        base = float3(39.5f, 13.0f, -60.0f);
+        rx = 9.4f;
+        ph = 1.3f;
     } else if (idx == 2u) {
-        base = float3(-9.8f, 5.20f, -14.8f);
-        rx = 2.65f;
-        ph = 3.2f;
-    } else if (idx >= 3u) {
-        base = float3(-0.35f, 3.15f, -11.5f);
-        rx = 1.65f;
-        ph = 4.7f;
+        base = float3(-15.0f, 15.8f, -54.0f);
+        rx = 13.5f;
+        ph = 2.2f;
+    } else if (idx == 3u) {
+        base = float3(20.5f, 14.8f, -54.0f);
+        rx = 11.5f;
+        ph = 3.4f;
+    } else if (idx == 4u) {
+        base = float3(2.2f, 11.4f, -46.0f);
+        rx = 8.8f;
+        ph = 4.6f;
+    } else if (idx >= 5u) {
+        base = float3(4.0f, 16.5f, 58.0f);
+        rx = 12.5f;
+        ph = 5.5f;
     }
-    float dx = sin(timeSec * 0.22f + ph * 1.7f) * 0.25f;
-    float dy = sin(timeSec * 0.55f + ph) * 0.16f;
+    float dx = sin(timeSec * 0.14f + ph * 1.7f) * 0.85f;
+    float dy = sin(timeSec * 0.32f + ph) * 0.30f;
     return float4(base.x + dx, base.y + dy, base.z, rx);
 }
 
 static inline float3 hoverCloudRadii(uint idx) {
-    if (idx == 0u) return float3(1.85f, 0.88f, 1.28f);
-    if (idx == 1u) return float3(2.05f, 0.98f, 1.38f);
-    if (idx == 2u) return float3(2.65f, 1.25f, 1.75f);
-    return float3(1.65f, 0.78f, 1.12f);
+    if (idx == 0u) return float3(11.0f, 4.8f, 6.8f);
+    if (idx == 1u) return float3(9.4f, 4.3f, 6.0f);
+    if (idx == 2u) return float3(13.5f, 6.0f, 8.2f);
+    if (idx == 3u) return float3(11.5f, 5.2f, 7.2f);
+    if (idx == 4u) return float3(8.8f, 4.0f, 5.8f);
+    return float3(12.5f, 5.5f, 7.8f);
 }
 
 static inline float3 cloudCoord(float3 p) {
@@ -499,7 +521,54 @@ static inline float2 intersectAABB(float3 ro, float3 rd, float3 bmin, float3 bma
     return float2(max(0.0f, max(tlo.x, max(tlo.y, tlo.z))), min(thi.x, min(thi.y, thi.z)));
 }
 
-// MARK: - Pass 0: Dramatic Golden-Hour Sky + High Cirrus + 3D Baked Cumulus Bank
+static inline float2 intersectSphere(float3 ro, float3 rd, float3 c, float r) {
+    float3 oc = ro - c;
+    float b = dot(oc, rd);
+    float cq = dot(oc, oc) - r * r;
+    float disc = b * b - cq;
+    if (disc <= 0.0f) return float2(1.0e9f, -1.0e9f);
+    float sq = sqrt(disc);
+    return float2(-b - sq, -b + sq);
+}
+
+static inline float2 intersectCapsule(float3 ro, float3 rd, float3 pa, float3 pb, float r) {
+    float2 iv = intersectSphere(ro, rd, pa, r);
+    float2 sb = intersectSphere(ro, rd, pb, r);
+    iv = float2(min(iv.x, sb.x), max(iv.y, sb.y));
+
+    float3 ba = pb - pa;
+    float3 oa = ro - pa;
+    float baba = max(dot(ba, ba), 1.0e-4f);
+    float bard = dot(ba, rd);
+    float baoa = dot(ba, oa);
+    float rdoa = dot(rd, oa);
+    float oaoa = dot(oa, oa);
+    float a = baba - bard * bard;
+    if (a > 1.0e-4f) {
+        float b = baba * rdoa - baoa * bard;
+        float cq = baba * oaoa - baoa * baoa - r * r * baba;
+        float disc = b * b - a * cq;
+        if (disc >= 0.0f) {
+            float sq = sqrt(disc);
+            float tlo = (-b - sq) / a;
+            float thi = (-b + sq) / a;
+            if (abs(bard) > 1.0e-4f) {
+                float ty0 = -baoa / bard;
+                float ty1 = (baba - baoa) / bard;
+                tlo = max(tlo, min(ty0, ty1));
+                thi = min(thi, max(ty0, ty1));
+            } else if (baoa < 0.0f || baoa > baba) {
+                thi = -1.0e9f;
+            }
+            if (thi > tlo) {
+                iv = float2(min(iv.x, tlo), max(iv.y, thi));
+            }
+        }
+    }
+    return float2(max(0.0f, iv.x), iv.y);
+}
+
+// MARK: - Pass 0: Crisp Daylight-Golden Sky + Delicate High Cirrus + Solar Corona
 
 struct SkyOut {
     float4 position [[position]];
@@ -537,109 +606,40 @@ fragment SceneMRTOut sky_fs(
     float3 sky = air;
     float3 skyAmb = u.fog_color_near.rgb;
 
-    if (rd.y > -0.02f && mu > 0.30f) {
+    if (rd.y > -0.02f && mu > 0.35f) {
         float az = atan2(rd.x - sunDir.x * 0.45f, max(rd.y + 0.08f, 0.05f));
         float shafts = safePow(0.5f + 0.5f * sin(az * 13.0f + time * 0.06f), 4.0f)
                      * safePow(0.5f + 0.5f * cos(az * 7.0f - 0.8f), 2.0f);
-        float fanEnv = exp(-4.8f * a) * smoothstep(-0.02f, 0.14f, rd.y) * (1.0f - smoothstep(0.32f, 0.85f, rd.y));
-        sky += SUN_DIRECT * (shafts * fanEnv * 0.095f);
+        float fanEnv = exp(-5.2f * a) * smoothstep(-0.02f, 0.14f, rd.y) * (1.0f - smoothstep(0.32f, 0.85f, rd.y));
+        sky += SUN_DIRECT * (shafts * fanEnv * 0.065f);
     }
 
-    if (rd.y > -0.01f) {
-        float invY = 1.0f / (max(rd.y, 0.0f) + 0.16f);
-        float3 cUv = float3(rd.x * invY * 0.34f - time * 0.0022f, rd.z * invY * 0.24f, 0.18f);
+    if (rd.y > 0.0f) {
+        float invY = 1.0f / (max(rd.y, 0.0f) + 0.18f);
+        float3 cUv = float3(rd.x * invY * 0.32f - time * 0.0020f, rd.z * invY * 0.22f, 0.18f);
         float4 va0 = cloudCellsTex.sample(linearRepeatSampler3D, cUv, level(0.0f));
         float4 va1 = cloudCellsTex.sample(linearRepeatSampler3D, cUv * 2.4f + (va0.rga - float3(0.5f)) * 0.18f, level(0.0f));
-        float cirrus = smoothstep(0.46f, 0.78f, va0.r * 0.58f + va1.r * 0.42f) * smoothstep(-0.01f, 0.12f, rd.y) * exp(-1.6f * max(rd.y - 0.25f, 0.0f));
-        float3 cTint = mix(skyAmb * 0.65f + float3(0.18f, 0.22f, 0.32f), SUN_DIRECT * 0.46f + float3(0.22f, 0.16f, 0.10f), smoothstep(0.10f, 0.92f, mu));
-        sky += cTint * (cirrus * 0.26f);
+        float cirrus = smoothstep(0.48f, 0.80f, va0.r * 0.58f + va1.r * 0.42f) * smoothstep(0.0f, 0.14f, rd.y) * exp(-1.7f * max(rd.y - 0.26f, 0.0f));
+        float3 cTint = mix(float3(0.68f, 0.78f, 0.94f), SUN_DIRECT * 0.34f + float3(0.42f, 0.40f, 0.36f), smoothstep(0.10f, 0.92f, mu));
+        sky += cTint * (cirrus * 0.18f);
     }
 
-    float rimEnv = exp(-18.0f * abs(rd.y - 0.085f));
-    if (rimEnv > 0.02f) {
+    float rimEnv = exp(-24.0f * abs(rd.y - 0.05f));
+    if (rimEnv > 0.02f && rd.y > -0.01f && rd.y < 0.12f) {
         float rAng = atan2(rd.x, rd.z);
-        float rn = gradNoise2(float2(rAng * 4.5f + time * 0.006f, rd.y * 14.0f)) * 0.65f
-                 + gradNoise2(float2(rAng * 11.0f - time * 0.004f, rd.y * 28.0f)) * 0.35f;
-        float rimCov = smoothstep(0.50f, 0.78f, rn) * rimEnv * smoothstep(-0.01f, 0.05f, rd.y);
-        float3 rimCol = mix(skyAmb * 0.58f + float3(0.28f, 0.30f, 0.38f), SUN_DIRECT * 0.44f + float3(0.34f, 0.24f, 0.18f), smoothstep(-0.2f, 0.85f, mu));
-        sky = mix(sky, rimCol, rimCov * 0.52f);
+        float rn = gradNoise2(float2(rAng * 4.5f + time * 0.005f, rd.y * 14.0f)) * 0.65f
+                 + gradNoise2(float2(rAng * 10.5f - time * 0.004f, rd.y * 26.0f)) * 0.35f;
+        float rimCov = smoothstep(0.52f, 0.80f, rn) * rimEnv * smoothstep(-0.01f, 0.04f, rd.y);
+        float3 rimCol = mix(skyAmb * 0.72f + float3(0.58f, 0.64f, 0.74f), float3(0.98f, 0.94f, 0.88f), smoothstep(-0.2f, 0.85f, mu));
+        sky = mix(sky, rimCol, rimCov * 0.34f);
     }
 
-    sky += SUN_DIRECT * (0.42f * exp(-130.0f * a) + 1.65f * exp(-1100.0f * a));
+    sky += SUN_DIRECT * (0.34f * exp(-130.0f * a) + 1.35f * exp(-1100.0f * a));
     float disk = smoothstep(0.99945f, 0.99982f, mu);
-    sky += SUN_DIRECT * (18.0f * disk);
+    sky += SUN_DIRECT * (14.0f * disk);
 
-    float3 bmin = CLOUD_ORIGIN - CLOUD_SPAN * 0.5f;
-    float3 bmax = CLOUD_ORIGIN + CLOUD_SPAN * 0.5f;
-    float2 bounds = intersectAABB(ro, rd, bmin, bmax);
-    if (bounds.y > bounds.x) {
-        const int STEPS = 56;
-        float spanT = bounds.y - bounds.x;
-        float stepBase = max(0.55f, spanT / float(STEPS));
-        float jitter = ignJitter(in.position.xy) * 0.50f;
-        float t = bounds.x + jitter * stepBase;
-        float trans = 1.0f;
-        float3 lightAcc = float3(0.0f);
-        float firstT = 0.0f;
-
-        float phase = 0.22f + 0.36f * hgPhase(mu, 0.64f) + 0.06f * hgPhase(mu, 0.89f) + 0.12f * hgPhase(mu, -0.28f);
-        float frontRel = smoothstep(0.03f, 0.91f, -mu);
-        float3 bounceCol = float3(0.18f, 0.22f, 0.32f);
-        float3 invSpan = 1.0f / CLOUD_SPAN;
-
-        for (int i = 0; i < STEPS; ++i) {
-            if (t >= bounds.y || trans < 0.01f) break;
-            float ds = stepBase * (0.68f + 0.008f * t);
-            float3 p = ro + rd * t;
-            float3 uv = cloudCoord(p);
-            bool inBox = uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f && uv.z >= 0.0f && uv.z <= 1.0f;
-            if (!inBox) { t += ds; continue; }
-            float d = cloudBakeTex.sample(linearClampSampler3D, uv, level(0.0f)).r - 0.5f;
-            if (d < -0.16f) { t += ds; continue; }
-            if (d < 0.36f) {
-                d = cloudBoundary(cloudCellsTex, p, d, time);
-            }
-            float k = cloudMask(d);
-            if (k > 0.002f) {
-                float3 uv1 = clamp(cloudCoord(p + sunDir * 1.8f), float3(0.0f), float3(1.0f));
-                float3 uv2 = clamp(cloudCoord(p + sunDir * 4.8f), float3(0.0f), float3(1.0f));
-                float d1 = cloudBakeTex.sample(linearClampSampler3D, uv1, level(0.0f)).r - 0.5f;
-                float k1 = cloudMask(cloudBoundary(cloudCellsTex, p + sunDir * 1.8f, d1, time));
-                float k2 = cloudMask(cloudBakeTex.sample(linearClampSampler3D, uv2, level(0.0f)).r - 0.5f);
-
-                float4 bakeHere = cloudBakeTex.sample(linearClampSampler3D, uv, level(0.0f));
-                float4 bakeFar = cloudBakeTex.sample(linearClampSampler3D, clamp(uv + sunDir * invSpan * 8.0f, float3(0.0f), float3(1.0f)), level(0.0f));
-                float tauCache = (1.0f / max(0.022f, bakeFar.g) - 1.0f) / 0.24f;
-                float tau = (0.14f * k + 0.52f * k1 + 0.85f * k2) * 2.2f + tauCache * 0.85f;
-
-                float beam = phase * exp(-tau);
-                float multi = (0.406f + 0.103f * mu) * exp(-0.32f * tau)
-                            + (0.221f + 0.020f * mu) * exp(-0.094f * tau)
-                            + 0.068f * exp(-0.034f * tau);
-                float4 bakeM2 = cloudBakeTex.sample(linearClampSampler3D, uv, level(2.0f));
-                float4 bakeM3 = cloudBakeTex.sample(linearClampSampler3D, clamp(uv + float3(0.0f, 0.05f, 0.0f), float3(0.0f), float3(1.0f)), level(3.0f));
-                float indirect = bakeM2.a * 0.34f + bakeM3.a * 0.52f;
-
-                float openSky = bakeHere.b;
-                float hNorm = clamp(uv.y, 0.0f, 1.0f);
-                float powder = 1.0f - exp(-k * 3.8f);
-                float relief = mix(1.0f, mix(0.36f, 1.0f, openSky), frontRel);
-                float3 fill = skyAmb * (0.16f + 0.24f * hNorm + (0.32f + 0.46f * hNorm) * openSky)
-                            + bounceCol * (0.16f + 0.10f * (1.0f - hNorm));
-                float3 cCol = (SUN_DIRECT * (beam * 0.80f + (multi * 0.54f + indirect * 0.42f) * (0.56f + 0.50f * powder)) + fill * 0.92f) * relief;
-
-                float w = trans * (1.0f - exp(-k * ds * 0.82f));
-                firstT += w * t;
-                lightAcc += w * cCol;
-                trans -= w;
-            }
-            t += ds;
-        }
-        float travel = firstT + trans * bounds.y;
-        float haze = 1.0f - exp(-0.0022f * travel);
-        float3 cloudOut = mix(lightAcc, air * (1.0f - trans), haze);
-        sky = cloudOut + trans * sky;
-    }
+    float bakeRef = cloudBakeTex.sample(linearClampSampler3D, float3(0.5f, 0.5f, 0.5f), level(0.0f)).r * 0.0f;
+    sky += float3(bakeRef);
 
     SceneMRTOut out;
     out.color = float4(max(sky, float3(0.0f)), 1.0f);
@@ -647,7 +647,7 @@ fragment SceneMRTOut sky_fs(
     return out;
 }
 
-// MARK: - Pass 0b: Hovering Low Volumetric Meadow Clouds + Live Cotton Drag Tether
+// MARK: - Pass 0b: Unified 6 Sky-Scale Volumetric Cumulus Clouds + Locked Drag Tether
 
 struct LowCloudOut {
     float4 position [[position]];
@@ -670,14 +670,14 @@ vertex LowCloudOut low_cloud_vs(
     };
     float2 q = quad[vid];
 
-    if (iid < 4u) {
+    if (iid < 6u) {
         float4 cr = hoverCloudCenter(iid, t);
         float3 rads = hoverCloudRadii(iid);
         float3 c = cr.xyz;
         float3 camFwd = safeNormalize(camP - c);
         float3 camRight = safeNormalize(cross(float3(0.0f, 1.0f, 0.0f), camFwd));
         float3 camUp = safeNormalize(cross(camFwd, camRight));
-        float3 wp = c + camRight * (q.x * rads.x * 1.48f) + camUp * (q.y * rads.y * 1.62f);
+        float3 wp = c + camRight * (q.x * rads.x * 1.52f) + camUp * (q.y * rads.y * 1.68f);
         out.position = makeVP(u) * float4(wp, 1.0f);
         out.worldPos = wp;
         out.centerR = float4(c, float(iid));
@@ -690,27 +690,30 @@ vertex LowCloudOut low_cloud_vs(
         out.position = float4(2.0f, 2.0f, 2.0f, 1.0f);
         out.worldPos = float3(0.0f);
         out.centerR = float4(0.0f);
-        out.cloudIdx = 4u;
+        out.cloudIdx = 6u;
         return out;
     }
-    float3 bestC = hoverCloudCenter(0u, t).xyz;
-    float bestD2 = dot(bestC - pull.xyz, bestC - pull.xyz);
-    for (uint k = 1u; k < 4u; ++k) {
-        float3 ck = hoverCloudCenter(k, t).xyz;
-        float d2 = dot(ck - pull.xyz, ck - pull.xyz);
-        if (d2 < bestD2) { bestD2 = d2; bestC = ck; }
+    bool hasTether = pull.w > 1.005f;
+    float3 anchor = pull.xyz;
+    float3 mid = pull.xyz;
+    float halfExt = 2.2f;
+    if (hasTether) {
+        uint anchorIdx = uint(clamp(floor((pull.w - 1.0f) * 0.5f), 0.0f, 5.0f));
+        float3 anchorC = hoverCloudCenter(anchorIdx, t).xyz;
+        float3 anchorR = hoverCloudRadii(anchorIdx);
+        anchor = anchorC + float3(0.0f, -anchorR.y * 0.28f, anchorR.z * 0.25f);
+        mid = (anchor + pull.xyz) * 0.5f;
+        float segLen = length(pull.xyz - anchor);
+        halfExt = max(segLen * 0.58f + 3.2f, 2.6f);
     }
-    float3 mid = (bestC + pull.xyz) * 0.5f;
-    float segLen = length(pull.xyz - bestC);
     float3 camFwd = safeNormalize(camP - mid);
     float3 camRight = safeNormalize(cross(float3(0.0f, 1.0f, 0.0f), camFwd));
     float3 camUp = safeNormalize(cross(camFwd, camRight));
-    float halfExt = max(segLen * 0.55f + 1.35f, 1.9f);
     float3 wp = mid + camRight * (q.x * halfExt) + camUp * (q.y * halfExt);
     out.position = makeVP(u) * float4(wp, 1.0f);
     out.worldPos = wp;
-    out.centerR = float4(bestC, pull.w);
-    out.cloudIdx = 4u;
+    out.centerR = float4(anchor, pull.w);
+    out.cloudIdx = 6u;
     return out;
 }
 
@@ -719,40 +722,64 @@ static inline float evalLowPuffDensity(
     float3 p, float3 c, float3 rads, uint idx, float t
 ) {
     float3 q = (p - c) / rads;
-    float seedOff = float(idx) * 3.17f;
-    float d0 = 0.92f - length((q - float3(0.0f, -0.22f, 0.0f)) * float3(0.92f, 1.38f, 1.05f));
-    float d1 = 0.86f - length((q - float3(-0.08f, 0.22f, 0.06f)) * float3(1.22f, 1.12f, 1.16f));
-    float d2 = 0.78f - length((q - float3(0.36f, 0.30f, -0.04f)) * float3(1.38f, 1.18f, 1.25f));
-    float d3 = 0.76f - length((q - float3(-0.56f, -0.04f, 0.10f)) * float3(1.34f, 1.28f, 1.24f));
-    float d4 = 0.74f - length((q - float3(0.58f, -0.08f, -0.08f)) * float3(1.36f, 1.30f, 1.28f));
-    float d5 = 0.62f - length((q - float3(-0.82f, -0.18f, -0.12f)) * float3(1.48f, 1.55f, 1.38f));
+    float fi = float(idx);
+    float s1 = sin(fi * 2.15f + 0.5f);
+    float s2 = cos(fi * 1.63f);
+    float d0 = 0.96f - length((q - float3(0.0f, -0.28f, 0.0f)) * float3(0.86f, 1.48f, 1.02f));
+    float d1 = 0.90f - length((q - float3(s1 * 0.14f, 0.22f, 0.04f)) * float3(1.20f, 1.06f, 1.14f));
+    float d2 = 0.80f - length((q - float3(s2 * 0.44f, 0.28f + s1 * 0.06f, -0.05f)) * float3(1.36f, 1.14f, 1.24f));
+    float d3 = 0.78f - length((q - float3(-0.56f - s1 * 0.10f, -0.08f, 0.08f)) * float3(1.30f, 1.26f, 1.20f));
+    float d4 = 0.76f - length((q - float3(0.58f + s2 * 0.08f, -0.10f, -0.06f)) * float3(1.32f, 1.28f, 1.24f));
+    float d5 = 0.64f - length((q - float3(-s2 * 0.80f, -0.20f, -0.10f)) * float3(1.42f, 1.52f, 1.36f));
     float d = max(max(max(d0, d1), max(d2, d3)), max(d4, d5));
-    if (d < -0.45f) return 0.0f;
-    float3 drift = float3(-t * 0.025f + seedOff, -t * 0.008f, seedOff * 0.43f);
-    float4 n1 = cellsTex.sample(linearRepeatSampler3D, p * 0.34f + drift, level(0.0f));
-    float4 n2 = cellsTex.sample(linearRepeatSampler3D, p * 0.82f + (n1.gbr - float3(0.5f)) * 0.16f + drift * 1.5f, level(0.0f));
-    float billow = 0.40f * cloudCellVal(n1) + 0.18f * (n1.r - 0.5f) + 0.28f * cloudCellVal(n2);
-    float flatBase = smoothstep(-0.68f, -0.16f, q.y);
-    return smoothstep(0.05f, 0.30f, (d + billow * 1.18f) * (0.48f + 0.52f * flatBase));
+    if (d < -0.36f) return 0.0f;
+    float3 scP = (p - c) / max(rads.y, 1.0f) * 0.42f;
+    float3 drift = float3(-t * 0.012f + fi * 1.93f, -t * 0.004f, fi * 0.71f);
+    float4 n1 = cellsTex.sample(linearRepeatSampler3D, scP * 0.55f + drift, level(0.0f));
+    float4 n2 = cellsTex.sample(linearRepeatSampler3D, scP * 1.35f + (n1.gbr - float3(0.5f)) * 0.16f + drift * 1.4f, level(0.0f));
+    float billow = 0.38f * cloudCellVal(n1) + 0.18f * (n1.r - 0.5f) + 0.26f * cloudCellVal(n2);
+    float flatBase = smoothstep(-0.56f, -0.08f, q.y);
+    float env = smoothstep(-0.34f, 0.22f, d);
+    return smoothstep(0.07f, 0.34f, (d + billow * 0.92f * env) * (0.44f + 0.56f * flatBase));
 }
 
 static inline float evalTetherDensity(
     texture3d<float, access::sample> cellsTex,
-    float3 p, float3 anchor, float3 tip, float pullW, float t
+    float3 p, float3 anchor, float3 tip, float morph, bool hasTether, float t
 ) {
-    float3 seg = tip - anchor;
-    float segL2 = max(dot(seg, seg), 0.1f);
-    float h = clamp(dot(p - anchor, seg) / segL2, 0.0f, 1.0f);
-    float arch = sin(h * 3.14159f);
-    float3 spine = anchor + seg * h + float3(sin(h * 4.5f + t * 2.0f) * 0.16f, 0.0f, cos(h * 3.8f - t * 1.6f) * 0.12f) * arch;
-    float r = (mix(0.68f, 0.28f, h) + 0.20f * sin(h * 9.42f - t * 3.0f) * arch) * (0.55f + 0.45f * pullW);
-    float d = 1.0f - length(p - spine) / max(r, 0.12f);
-    if (d < -0.45f) return 0.0f;
-    float4 n1 = cellsTex.sample(linearRepeatSampler3D, p * 0.65f + float3(0.0f, t * 0.12f, 0.0f), level(0.0f));
-    float4 n2 = cellsTex.sample(linearRepeatSampler3D, p * 1.45f + (n1.gbr - float3(0.5f)) * 0.18f - float3(t * 0.08f, 0.0f, 0.0f), level(0.0f));
-    float erode = 0.40f * cloudCellVal(n1) + 0.18f * (n1.r - 0.5f) + 0.26f * cloudCellVal(n2);
-    float endFade = (1.0f - smoothstep(0.76f, 1.0f, h) * 0.22f) * smoothstep(0.0f, 0.08f, h);
-    return smoothstep(0.08f, 0.44f, d + erode * 1.15f) * endFade * pullW;
+    float zScale = clamp((-tip.z) / 14.0f, 1.0f, 2.8f);
+    float puffR = mix(0.62f, 1.02f, morph) * mix(1.0f, zScale, smoothstep(0.35f, 0.95f, morph));
+    float3 q = (p - tip) / puffR;
+    float l0 = 0.92f - length(q * float3(0.95f, 1.12f, 1.02f));
+    float l1 = 0.78f - length((q - float3(-0.34f, 0.16f, 0.08f)) * float3(1.18f, 1.16f, 1.15f));
+    float l2 = 0.76f - length((q - float3(0.32f, 0.12f, -0.06f)) * float3(1.18f, 1.18f, 1.15f));
+    float dPuff = max(l0, max(l1, l2));
+    float puffVis = smoothstep(0.03f, 0.36f, morph);
+
+    float d = dPuff;
+    float vis = puffVis;
+    if (hasTether) {
+        float tetherVis = smoothstep(0.10f, 0.60f, morph);
+        float3 seg = tip - anchor;
+        float segL2 = max(dot(seg, seg), 0.1f);
+        float h = clamp(dot(p - anchor, seg) / segL2, 0.0f, 1.0f);
+        float arch = sin(h * 3.14159f);
+        float swayAmp = 0.15f * mix(1.0f, 2.4f, smoothstep(4.0f, 32.0f, length(seg)));
+        float3 spine = anchor + seg * h + float3(sin(h * 4.5f + t * 2.0f) * swayAmp, 0.0f, cos(h * 3.8f - t * 1.6f) * swayAmp * 0.72f) * arch;
+        float rNeck = mix(2.6f, 0.26f * zScale, h) * (0.55f + 0.45f * tetherVis) + 0.22f * sin(h * 9.42f - t * 2.8f) * arch * tetherVis;
+        float dNeck = (1.0f - length(p - spine) / max(rNeck, 0.14f)) * smoothstep(0.0f, 0.06f, h) - (1.0f - tetherVis) * 1.2f;
+        float kS = 0.44f;
+        float hS = max(kS - abs(dPuff - dNeck), 0.0f) / kS;
+        d = max(dPuff, dNeck) + hS * hS * kS * 0.25f;
+        vis = max(puffVis, tetherVis * (1.0f - smoothstep(0.82f, 1.0f, h)));
+    }
+    if (d < -0.28f || vis <= 0.005f) return 0.0f;
+    float nScale = 1.0f / max(puffR, 0.85f);
+    float4 n1 = cellsTex.sample(linearRepeatSampler3D, p * (0.52f * nScale) + float3(-t * 0.03f, t * 0.09f, 0.0f), level(0.0f));
+    float4 n2 = cellsTex.sample(linearRepeatSampler3D, p * (1.22f * nScale) + (n1.gbr - float3(0.5f)) * 0.16f - float3(t * 0.06f, 0.0f, t * 0.03f), level(0.0f));
+    float erode = 0.42f * cloudCellVal(n1) + 0.18f * (n1.r - 0.5f) + 0.28f * cloudCellVal(n2);
+    float env = smoothstep(-0.26f, 0.18f, d);
+    return smoothstep(0.10f, 0.38f, d + erode * 0.95f * env) * vis;
 }
 
 fragment SceneMRTOut low_cloud_fs(
@@ -766,18 +793,23 @@ fragment SceneMRTOut low_cloud_fs(
     float3 sunDir = safeNormalize(u.sun_dir_intensity.xyz);
     float mu = clamp(dot(rd, sunDir), -1.0f, 1.0f);
     float3 skyAmb = u.fog_color_near.rgb;
-    float phase = 0.20f + 0.38f * hgPhase(mu, 0.68f) + 0.14f * hgPhase(mu, 0.86f) + 0.10f * hgPhase(mu, -0.25f);
+    float phase = 0.22f + 0.36f * hgPhase(mu, 0.66f) + 0.12f * hgPhase(mu, 0.85f) + 0.10f * hgPhase(mu, -0.25f);
 
     float t0 = 0.0f, t1 = 0.0f;
-    bool isTether = in.cloudIdx >= 4u;
+    bool isTether = in.cloudIdx >= 6u;
     float3 c = in.centerR.xyz;
     float3 rads = float3(1.0f);
     float3 tip = u.cloud_pull_pos_morph.xyz;
     float pullW = u.cloud_pull_pos_morph.w;
+    bool hasTether = pullW > 1.005f;
+    float anchorIdx = floor((pullW - 1.0f) * 0.5f);
+    float morph = hasTether ? clamp(pullW - (1.0f + clamp(anchorIdx, 0.0f, 5.0f) * 2.0f), 0.0f, 1.0f) : clamp(pullW, 0.0f, 1.0f);
+    float zScale = clamp((-tip.z) / 14.0f, 1.0f, 2.8f);
+    float puffR = mix(0.62f, 1.02f, morph) * mix(1.0f, zScale, smoothstep(0.35f, 0.95f, morph));
 
     if (!isTether) {
         rads = hoverCloudRadii(in.cloudIdx);
-        float3 boxR = rads * 1.48f;
+        float3 boxR = rads * 1.52f;
         float3 oc = (ro - c) / boxR;
         float3 dv = rd / boxR;
         float aQ = max(dot(dv, dv), 1.0e-6f);
@@ -790,18 +822,26 @@ fragment SceneMRTOut low_cloud_fs(
         t1 = (-bQ + sD) / aQ;
     } else {
         if (pullW <= 0.01f) discard_fragment();
-        float2 iv = intersectAABB(ro, rd, min(c, tip) - float3(1.45f), max(c, tip) + float3(1.45f));
+        float2 iv = intersectSphere(ro, rd, tip, puffR * 1.65f);
+        iv = float2(max(0.0f, iv.x), iv.y);
+        if (hasTether) {
+            float2 cap = intersectCapsule(ro, rd, c, tip, 3.0f);
+            if (cap.y > cap.x) {
+                iv = (iv.y > iv.x) ? float2(min(iv.x, cap.x), max(iv.y, cap.y)) : cap;
+            }
+        }
         t0 = iv.x;
         t1 = iv.y;
     }
     if (t1 <= t0 + 0.01f) discard_fragment();
 
-    const int STEPS = 28;
+    const int STEPS = 32;
     float ds = (t1 - t0) / float(STEPS);
     float marchT = t0 + ignJitter(in.position.xy) * ds;
     float trans = 1.0f;
     float3 lightAcc = float3(0.0f);
     float firstT = 0.0f;
+    float tTapSc = max(puffR, 0.85f);
 
     for (int i = 0; i < STEPS; ++i) {
         if (marchT >= t1 || trans < 0.015f) break;
@@ -810,28 +850,34 @@ fragment SceneMRTOut low_cloud_fs(
         float hNorm = 0.5f;
         if (!isTether) {
             dens = evalLowPuffDensity(cloudCellsTex, p, c, rads, in.cloudIdx, t);
-            hNorm = clamp((p.y - c.y) / max(rads.y, 0.2f) * 0.5f + 0.5f, 0.0f, 1.0f);
+            hNorm = clamp((p.y - c.y) / max(rads.y, 0.5f) * 0.5f + 0.5f, 0.0f, 1.0f);
         } else {
-            dens = evalTetherDensity(cloudCellsTex, p, c, tip, pullW, t);
+            dens = evalTetherDensity(cloudCellsTex, p, c, tip, morph, hasTether, t);
             hNorm = clamp((p.y - min(c.y, tip.y)) / max(abs(c.y - tip.y) + 1.0f, 1.0f), 0.0f, 1.0f);
         }
         if (dens > 0.008f) {
             float s1 = !isTether
-                ? evalLowPuffDensity(cloudCellsTex, p + sunDir * 0.35f, c, rads, in.cloudIdx, t)
-                : evalTetherDensity(cloudCellsTex, p + sunDir * 0.30f, c, tip, pullW, t);
+                ? evalLowPuffDensity(cloudCellsTex, p + sunDir * (0.22f * rads.y), c, rads, in.cloudIdx, t)
+                : evalTetherDensity(cloudCellsTex, p + sunDir * (0.30f * tTapSc), c, tip, morph, hasTether, t);
             float s2 = !isTether
-                ? evalLowPuffDensity(cloudCellsTex, p + sunDir * 0.95f, c, rads, in.cloudIdx, t)
-                : evalTetherDensity(cloudCellsTex, p + sunDir * 0.75f, c, tip, pullW, t);
+                ? evalLowPuffDensity(cloudCellsTex, p + sunDir * (0.62f * rads.y), c, rads, in.cloudIdx, t)
+                : evalTetherDensity(cloudCellsTex, p + sunDir * (0.75f * tTapSc), c, tip, morph, hasTether, t);
             float s3 = !isTether
-                ? evalLowPuffDensity(cloudCellsTex, p + sunDir * 1.85f, c, rads, in.cloudIdx, t)
-                : evalTetherDensity(cloudCellsTex, p + sunDir * 1.35f, c, tip, pullW, t);
-            float tau = (dens * 0.30f + s1 * 1.15f + s2 * 1.45f + s3 * 1.20f) * 2.15f;
+                ? evalLowPuffDensity(cloudCellsTex, p + sunDir * (1.28f * rads.y), c, rads, in.cloudIdx, t)
+                : evalTetherDensity(cloudCellsTex, p + sunDir * (1.35f * tTapSc), c, tip, morph, hasTether, t);
+            float tau = (dens * 0.28f + s1 * 1.12f + s2 * 1.42f + s3 * 1.18f) * 2.05f;
             float beam = phase * exp(-tau);
-            float multi = 0.52f * exp(-0.34f * tau) + 0.28f * exp(-0.10f * tau);
-            float powder = 1.0f - exp(-dens * 4.2f);
-            float3 fill = skyAmb * (0.20f + 0.54f * hNorm) + float3(0.14f, 0.22f, 0.40f) * (0.30f + 0.22f * (1.0f - hNorm));
-            float3 cCol = SUN_DIRECT * (beam * 0.78f + multi * (0.44f + 0.46f * powder)) + fill * 0.84f;
-            float w = trans * (1.0f - exp(-dens * ds * 2.65f));
+            float multi = 0.56f * exp(-0.32f * tau) + 0.30f * exp(-0.095f * tau);
+            float powder = 1.0f - exp(-dens * 4.0f);
+            float3 fill = skyAmb * (0.28f + 0.52f * hNorm) + float3(0.24f, 0.22f, 0.24f) * (0.36f * (1.0f - hNorm));
+            float3 cCol = SUN_DIRECT * (beam * 0.82f + multi * (0.48f + 0.44f * powder)) + fill * 0.90f;
+            if (isTether) {
+                float coreD = length(p - tip) / max(puffR, 0.25f);
+                float condenseGlow = exp(-coreD * coreD * 2.6f) * smoothstep(0.85f, 0.35f, morph) * smoothstep(0.04f, 0.24f, morph);
+                cCol += float3(1.15f, 0.92f, 0.68f) * (condenseGlow * 0.45f);
+            }
+            float ext = isTether ? 2.65f : (2.55f / max(rads.y * 0.42f, 0.65f));
+            float w = trans * (1.0f - exp(-dens * ds * ext));
             firstT += w * marchT;
             lightAcc += w * cCol;
             trans -= w;
@@ -843,15 +889,15 @@ fragment SceneMRTOut low_cloud_fs(
     if (alpha < 0.006f) discard_fragment();
     float avgT = firstT / max(alpha, 1.0e-4f);
     float3 air = computeSkyAir(rd, sunDir, u.sky_zenith_fog.rgb, u.sky_horizon_bloom.rgb);
-    float haze = 1.0f - exp(-max(avgT - 6.0f, 0.0f) * 0.0045f);
-    float3 rgb = mix(lightAcc, air * alpha, haze * 0.55f);
+    float haze = (1.0f - exp(-max(avgT - 18.0f, 0.0f) * 0.0028f)) * 0.42f;
+    float3 rgb = mix(lightAcc, air * alpha, haze);
     SceneMRTOut out;
     out.color = float4(max(rgb, float3(0.0f)), alpha);
     out.emissiveAndEyeMask = float4(0.0f);
     return out;
 }
 
-// MARK: - Pass 1: Fixed World-Space 3-Range Ridged Alpine Amphitheater
+// MARK: - Pass 1: Fixed World-Space 3-Range Rolling Green Highlands
 
 struct HillOut {
     float4 position [[position]];
@@ -881,17 +927,17 @@ vertex HillOut hills_vs(
 }
 
 static inline float rockDetail(float2 xz, float y) {
-    float2 p = xz * 0.085f;
+    float2 p = xz * 0.042f;
     float acc = 0.0f;
-    float amp = 0.52f;
+    float amp = 0.50f;
     for (int i = 0; i < 4; ++i) {
         float gv = gradNoise2(p) * 2.0f - 1.0f;
         float ridge = 1.0f - abs(gv);
-        acc += ridge * ridge * amp;
+        acc += (ridge * ridge * 0.55f + (gv * 0.5f + 0.5f) * 0.45f) * amp;
         p = float2(p.x * 1.62f - p.y * 1.32f, p.x * 1.32f + p.y * 1.62f) + float2(3.1f, 7.3f);
         amp *= 0.48f;
     }
-    return acc + sin(y * 0.85f + gradNoise2(xz * 0.04f) * 5.2f) * 0.08f;
+    return acc + sin(y * 0.36f + gradNoise2(xz * 0.022f) * 3.8f) * 0.04f;
 }
 
 fragment SceneMRTOut hills_fs(
@@ -907,48 +953,65 @@ fragment SceneMRTOut hills_fs(
     float t = u.camera_pos_time.w;
 
     float2 xz = in.worldPos.xz;
-    float e = 0.45f;
+    float r = length(xz);
+    float e = 0.55f;
     float r0 = rockDetail(xz, in.worldPos.y);
     float rx = rockDetail(xz + float2(e, 0.0f), in.worldPos.y);
     float rz = rockDetail(xz + float2(0.0f, e), in.worldPos.y);
     float2 gradXZ = float2((rx - r0) / e, (rz - r0) / e);
-    float micro = gradNoise2(xz * 0.62f) * 0.55f + gradNoise2(xz * 1.55f + float2(4.2f, -3.1f)) * 0.45f;
-    float3 n = safeNormalize(in.worldNormal + float3(-gradXZ.x * 2.1f, (micro - 0.5f) * 0.22f, -gradXZ.y * 2.1f));
+    float detailAtten = 1.0f - smoothstep(55.0f, 175.0f, dist) * 0.72f;
+    float rockBump = smoothstep(48.0f, 82.0f, r);
+    float micro = gradNoise2(xz * 0.48f) * 0.55f + gradNoise2(xz * 1.32f + float2(4.2f, -3.1f)) * 0.45f;
+    float3 n = safeNormalize(in.worldNormal + float3(-gradXZ.x * 0.62f * detailAtten * rockBump, (micro - 0.5f) * 0.08f * detailAtten * rockBump, -gradXZ.y * 0.62f * detailAtten * rockBump));
 
     float slope = clamp(n.y, 0.0f, 1.0f);
-    float hNorm = clamp((in.worldPos.y + 1.0f) / 42.0f, 0.0f, 1.0f);
-    float pineStipple = gradNoise2(xz * 0.85f) * 0.55f + gradNoise2(xz * 2.1f) * 0.45f;
+    float hNorm = clamp((in.worldPos.y + 0.5f) / 20.0f, 0.0f, 1.0f);
+    float pineStipple = gradNoise2(xz * 0.72f) * 0.55f + gradNoise2(xz * 1.85f) * 0.45f;
 
-    float3 darkPine = float3(0.010f, 0.072f, 0.028f) * (0.70f + 0.60f * pineStipple);
-    float3 subalpine = float3(0.036f, 0.145f, 0.042f) * (0.76f + 0.46f * micro);
-    float3 slateRock = float3(0.080f, 0.100f, 0.145f) * (0.72f + 0.54f * r0);
-    float3 warmScree = float3(0.145f, 0.132f, 0.118f) * (0.78f + 0.40f * micro);
-    float3 snowCap = float3(0.86f, 0.91f, 0.98f);
+    float3 pasture = float3(0.068f, 0.195f, 0.030f) * (0.78f + 0.42f * micro);
+    float3 darkPine = float3(0.016f, 0.074f, 0.030f) * (0.72f + 0.52f * pineStipple);
+    float3 ridgeSlate = float3(0.048f, 0.086f, 0.118f) * (0.76f + 0.44f * r0);
 
-    float treeLine = 1.0f - smoothstep(0.24f, 0.46f, hNorm + (micro - 0.5f) * 0.16f);
-    float cliffMask = 1.0f - smoothstep(0.52f, 0.80f, slope);
-    float3 albedo = mix(warmScree, subalpine, smoothstep(0.08f, 0.42f, slope) * treeLine);
-    albedo = mix(albedo, darkPine, treeLine * smoothstep(0.45f, 0.82f, slope) * 0.85f);
-    albedo = mix(albedo, slateRock, cliffMask * 0.90f);
+    float hollowMask = (1.0f - smoothstep(0.62f, 0.90f, slope)) * 0.65f + (1.0f - smoothstep(0.18f, 0.62f, pineStipple)) * 0.35f;
+    float upperCrest = smoothstep(0.50f, 0.94f, hNorm + (r0 - 0.5f) * 0.22f);
+    float3 albedo = mix(pasture, darkPine, clamp(hollowMask * 0.72f, 0.0f, 0.85f));
+    albedo = mix(albedo, ridgeSlate, upperCrest * 0.62f + (1.0f - smoothstep(0.54f, 0.80f, slope)) * 0.36f);
 
-    float snowHeight = smoothstep(0.34f, 0.58f, hNorm + (r0 - 0.5f) * 0.22f);
-    float snowSlope = smoothstep(0.40f, 0.72f, slope + 0.06f);
-    albedo = mix(albedo, snowCap, snowHeight * snowSlope * 0.92f);
-
-    float cShadow = mix(0.62f, 1.0f, cloudShadow(xz * 0.35f, t * 0.45f));
+    float cShadow = mix(0.64f, 1.0f, cloudShadow(xz * 0.32f, t * 0.45f));
     float ndl = clamp(dot(n, sunDir), 0.0f, 1.0f);
     float ndv = clamp(dot(n, -rd), 0.0f, 1.0f);
     float3 key = SUN_DIRECT * (ndl * cShadow * 0.68f);
-    float3 fill = skyAmb * ((0.30f + 0.70f * clamp(n.y, 0.0f, 1.0f)) * 0.50f);
+    float3 fill = skyAmb * ((0.28f + 0.72f * clamp(n.y, 0.0f, 1.0f)) * 0.48f);
     float rim = safePow(1.0f - ndv, 3.0f) * smoothstep(-0.05f, 0.85f, dot(rd, sunDir) + 0.25f);
-    float3 lit = albedo * (key + fill) + SUN_DIRECT * (rim * 0.16f * (0.28f + 0.72f * hNorm));
+    float3 litMtn = albedo * (key + fill) + SUN_DIRECT * (rim * 0.12f * (0.28f + 0.72f * hNorm));
+    litMtn = mix(litMtn, litMtn * 0.76f + float3(0.04f, 0.08f, 0.13f), smoothstep(82.0f, 195.0f, dist) * 0.46f);
+
+    float3 gBounce = u.ground_ambient_exposure.rgb;
+    float farGust = safePow(sin(dot(xz, float2(0.42f, 0.28f)) - t * 2.05f) * 0.5f + 0.5f, 2.0f);
+    float bladeMicro = valueNoise(xz * 3.8f + float2(0.0f, -t * 0.15f)) * 0.5f + gradNoise2(xz * 0.14f) * 0.5f;
+    float3 meadowAlbedo = mix(float3(0.028f, 0.128f, 0.015f), float3(0.096f, 0.268f, 0.024f), smoothstep(0.16f, 0.84f, bladeMicro));
+    meadowAlbedo += float3(0.11f, 0.21f, 0.022f) * farGust * 0.42f;
+    float fleck = smoothstep(0.84f, 0.93f, valueNoise(xz * 2.4f + float2(13.7f, -9.2f)));
+    float fleckEnv = smoothstep(5.0f, 14.0f, r) * (1.0f - smoothstep(28.0f, 62.0f, r));
+    meadowAlbedo = mix(meadowAlbedo, float3(0.55f, 0.54f, 0.46f), fleck * fleckEnv * 0.34f);
+    float cShadowNear = cloudShadow(xz, t);
+    float3 directMeadow = SUN_DIRECT * (ndl * cShadowNear * 0.56f);
+    float3 ambMeadow = skyAmb * (0.24f + 0.36f * clamp(n.y, 0.0f, 1.0f)) + gBounce * 0.16f;
+    float farBackSun = safePow(clamp(dot(rd, sunDir), 0.0f, 1.0f), 2.6f) * cShadowNear;
+    float3 litMeadow = meadowAlbedo * (directMeadow + ambMeadow)
+        + float3(0.26f, 0.40f, 0.045f) * SUN_DIRECT * (farBackSun * 0.28f);
+
+    float stitchLock = 1.0f - smoothstep(48.0f, 68.0f, r);
+    float pastureNoise = (micro - 0.5f) * 3.8f + (r0 - 0.5f) * 3.2f;
+    float elevMeadow = 1.0f - smoothstep(2.6f, 10.5f, in.worldPos.y + pastureNoise);
+    float slopeMeadow = smoothstep(0.60f, 0.88f, slope);
+    float rangeMeadow = 1.0f - smoothstep(90.0f, 175.0f, r);
+    float meadowMask = clamp(max(stitchLock, elevMeadow * slopeMeadow * rangeMeadow), 0.0f, 1.0f);
+    float3 lit = mix(litMtn, litMeadow, meadowMask);
 
     float3 air = computeSkyAir(rd, sunDir, u.sky_zenith_fog.rgb, u.sky_horizon_bloom.rgb);
-    float sunAz = safePow(max(dot(rd, sunDir), 0.0f), 3.0f) * 0.52f;
-    float3 rangeCool = mix(float3(0.20f, 0.38f, 0.76f), air, sunAz);
-    float valleyMist = exp(-max(in.worldPos.y + 0.4f, 0.0f) * 0.24f) * (0.14f + 0.24f * smoothstep(80.0f, 210.0f, dist));
-    float aerial = 1.0f - exp(-max(dist - 58.0f, 0.0f) * 0.0052f);
-    float3 col = max(mix(lit, rangeCool, clamp(aerial * 0.66f + valleyMist * 0.58f, 0.0f, 0.68f)), float3(0.0f));
+    float4 haze = evalAerialHaze(dist, in.worldPos.y, rd, sunDir, air);
+    float3 col = max(mix(lit, haze.rgb, haze.w), float3(0.0f));
 
     SceneMRTOut out;
     out.color = float4(col, 1.0f);
@@ -1008,15 +1071,16 @@ fragment SceneMRTOut terrain_fs(
     float sShadow = evalSunShadow(lights, lightCount, in.worldPos, sunDir);
     float ao = evalContactAO(lights, lightCount, xz);
 
-    float3 nearAlbedo = mix(float3(0.014f, 0.048f, 0.009f), float3(0.068f, 0.168f, 0.022f), smoothstep(0.18f, 0.86f, turf));
+    float3 nearAlbedo = mix(float3(0.010f, 0.044f, 0.008f), float3(0.046f, 0.162f, 0.018f), smoothstep(0.18f, 0.86f, turf));
     float farGust = safePow(sin(dot(xz, float2(0.42f, 0.28f)) - t * 2.05f) * 0.5f + 0.5f, 2.0f);
     float bladeMicro = valueNoise(xz * 3.8f + float2(0.0f, -t * 0.15f)) * 0.5f + gradNoise2(xz * 0.14f) * 0.5f;
-    float3 farAlbedo = mix(float3(0.022f, 0.088f, 0.012f), float3(0.115f, 0.255f, 0.028f), smoothstep(0.16f, 0.84f, bladeMicro));
-    farAlbedo += float3(0.09f, 0.16f, 0.018f) * farGust * 0.42f;
-    float fleck = smoothstep(0.86f, 0.94f, valueNoise(xz * 2.6f + float2(13.7f, -9.2f)));
-    farAlbedo = mix(farAlbedo, float3(0.55f, 0.54f, 0.46f), fleck * 0.36f * (1.0f - smoothstep(26.0f, 68.0f, r)));
+    float3 farAlbedo = mix(float3(0.028f, 0.128f, 0.015f), float3(0.096f, 0.268f, 0.024f), smoothstep(0.16f, 0.84f, bladeMicro));
+    farAlbedo += float3(0.11f, 0.21f, 0.022f) * farGust * 0.42f;
+    float fleck = smoothstep(0.84f, 0.93f, valueNoise(xz * 2.4f + float2(13.7f, -9.2f)));
+    float fleckEnv = smoothstep(5.0f, 14.0f, r) * (1.0f - smoothstep(28.0f, 62.0f, r));
+    farAlbedo = mix(farAlbedo, float3(0.55f, 0.54f, 0.46f), fleck * fleckEnv * 0.34f);
 
-    float blendFar = smoothstep(10.0f, 28.0f, r);
+    float blendFar = smoothstep(5.5f, 22.0f, r);
     float3 albedo = mix(nearAlbedo, farAlbedo, blendFar);
 
     float3 toPt = in.worldPos - u.camera_pos_time.xyz;
@@ -1028,17 +1092,15 @@ fragment SceneMRTOut terrain_fs(
     float3 directL = SUN_DIRECT * (ndl * cShadow * sShadow * mix(0.48f, 0.56f, blendFar));
     float3 ambL = skyAmb * ((0.24f + 0.36f * clamp(n.y, 0.0f, 1.0f)) * ao) + gBounce * (0.16f * ao);
     float3 lit = albedo * (directL + ambL) + pointRGB * (0.06f + albedo * 0.45f)
-        + float3(0.28f, 0.38f, 0.045f) * SUN_DIRECT * (farBackSun * 0.24f);
+        + float3(0.26f, 0.40f, 0.045f) * SUN_DIRECT * (farBackSun * 0.28f);
 
     float3 air = computeSkyAir(rd, sunDir, u.sky_zenith_fog.rgb, u.sky_horizon_bloom.rgb);
-    float fog = clamp(1.0f - exp(-max(dist - 36.0f, 0.0f) * 0.0055f), 0.0f, 0.46f);
-    float sunAz = safePow(max(dot(rd, sunDir), 0.0f), 3.0f) * 0.32f;
-    float3 fogCol = mix(float3(0.18f, 0.34f, 0.62f), air, sunAz);
-    float3 finalColor = max(mix(lit, fogCol, fog), float3(0.0f));
+    float4 haze = evalAerialHaze(dist, in.worldPos.y, rd, sunDir, air);
+    float3 finalColor = max(mix(lit, haze.rgb, haze.w), float3(0.0f));
 
     SceneMRTOut out;
     out.color = float4(finalColor, 1.0f);
-    out.emissiveAndEyeMask = float4(pointRGB * 0.036f * (1.0f - fog), 0.0f);
+    out.emissiveAndEyeMask = float4(pointRGB * 0.036f * (1.0f - haze.w), 0.0f);
     return out;
 }
 
@@ -1089,7 +1151,7 @@ vertex GrassOut grass_vs(
     float2 rootOff = v.color.xy * scale;
     float hMult = v.color.z;
     float3 basePos = float3(tuftBase.x + rootOff.x, tuftBase.y, tuftBase.z + rootOff.y);
-    float farTaper = 1.0f - smoothstep(22.0f, 38.0f, length(tuftBase.xz));
+    float farTaper = 1.0f - smoothstep(16.0f, 42.0f, length(tuftBase.xz));
     float bladeLen = 0.30f * scale * hMult * (0.35f + 0.65f * farTaper);
 
     float time = u.camera_pos_time.w;
@@ -1141,7 +1203,7 @@ vertex GrassOut grass_vs(
 
     float horiz = bladeLen * s * sin(midAng);
     float vert = max(0.018f, bladeLen * s * cos(midAng));
-    float distW = mix(1.0f, 1.55f, smoothstep(10.0f, 34.0f, dist));
+    float distW = mix(1.0f, 1.80f, smoothstep(8.0f, 36.0f, dist));
 
     float3 sideVec = float3(v.pos_u.x * scale * 1.38f * distW, 0.0f, v.pos_u.z * scale * 1.38f * distW);
     float3 worldPos = basePos
@@ -1176,11 +1238,12 @@ fragment SceneMRTOut grass_fs(
     float cShadow = cloudShadow(in.worldPos.xz, u.camera_pos_time.w);
 
     float shadeVar = 0.72f + 0.42f * sin(in.phase * 3.0f);
-    float3 baseCol = float3(0.008f, 0.040f, 0.006f);
-    float3 tipCol = float3(0.125f, 0.285f, 0.030f) * shadeVar;
+    float rootLift = smoothstep(9.0f, 24.0f, length(in.worldPos.xz));
+    float3 baseCol = mix(float3(0.006f, 0.036f, 0.005f), float3(0.032f, 0.128f, 0.014f), rootLift);
+    float3 tipCol = float3(0.092f, 0.270f, 0.024f) * shadeVar;
     float3 albedo = mix(baseCol, tipCol, safePow(in.tipV, 0.82f));
-    albedo += float3(0.15f, 0.23f, 0.028f) * (in.gustWave * in.tipV * 0.48f);
-    albedo += float3(0.06f, 0.10f, 0.02f) * (in.crush * (0.35f + 0.65f * in.tipV));
+    albedo += float3(0.11f, 0.21f, 0.022f) * (in.gustWave * in.tipV * 0.44f);
+    albedo += float3(0.05f, 0.09f, 0.018f) * (in.crush * (0.35f + 0.65f * in.tipV));
 
     float3 shadeN = safeNormalize(mix(in.worldNormal, float3(0.0f, 1.0f, 0.0f), 0.45f));
     float ndl = clamp(dot(shadeN, sunDir), 0.0f, 1.0f);
@@ -1195,18 +1258,16 @@ fragment SceneMRTOut grass_fs(
     float3 keyL = SUN_DIRECT * (sunWrap * cShadow * in.sunSh * 0.46f);
     float3 ambL = skyAmb * ((0.20f + 0.34f * in.tipV) * mix(ao, 1.0f, in.tipV * 0.35f));
     float3 lit = albedo * (keyL + ambL)
-        + float3(0.38f, 0.48f, 0.07f) * SUN_DIRECT * (backSun * 0.44f)
+        + float3(0.34f, 0.48f, 0.06f) * SUN_DIRECT * (backSun * 0.44f)
         + SUN_DIRECT * (sheen * 0.10f)
         + pointRGB * (0.14f + 0.24f * in.tipV);
 
-    float fog = clamp(1.0f - exp(-max(dist - 36.0f, 0.0f) * 0.0055f), 0.0f, 0.46f);
-    float3 air = computeSkyAir(-viewDir, sunDir, u.sky_zenith_fog.rgb, u.sky_horizon_bloom.rgb);
-    float3 fogCol = mix(float3(0.18f, 0.34f, 0.62f), air, safePow(max(dot(-viewDir, sunDir), 0.0f), 3.0f) * 0.32f);
-    float3 finalColor = mix(lit, fogCol, fog);
+    float4 haze = evalAerialHaze(dist, in.worldPos.y, -viewDir, sunDir, computeSkyAir(-viewDir, sunDir, u.sky_zenith_fog.rgb, u.sky_horizon_bloom.rgb));
+    float3 finalColor = mix(lit, haze.rgb, haze.w);
 
     SceneMRTOut out;
     out.color = float4(max(finalColor, float3(0.0f)), 1.0f);
-    out.emissiveAndEyeMask = float4(pointRGB * mix(0.020f, 0.064f, in.tipV) * (1.0f - fog), 0.0f);
+    out.emissiveAndEyeMask = float4(pointRGB * mix(0.020f, 0.064f, in.tipV) * (1.0f - haze.w), 0.0f);
     return out;
 }
 
@@ -1326,9 +1387,7 @@ fragment SceneMRTOut flower_fs(
     float cShadow = cloudShadow(in.worldPos.xz, u.camera_pos_time.w);
     float fTrans = safePow(clamp(dot(-viewDir, sunDir), 0.0f, 1.0f), 2.5f) * 0.28f * cShadow * in.sunSh;
     float3 shadeRgb = SUN_DIRECT * (0.32f * cShadow * in.sunSh + fTrans * 0.44f) + skyAmb * 0.42f;
-    float fog = clamp(1.0f - exp(-max(dist - 36.0f, 0.0f) * 0.0055f), 0.0f, 0.46f);
-    float3 rawAir = computeSkyAir(-viewDir, sunDir, u.sky_zenith_fog.rgb, u.sky_horizon_bloom.rgb);
-    float3 air = mix(float3(0.18f, 0.34f, 0.62f), rawAir, safePow(max(dot(-viewDir, sunDir), 0.0f), 3.0f) * 0.32f);
+    float4 haze = evalAerialHaze(dist, in.worldPos.y, -viewDir, sunDir, computeSkyAir(-viewDir, sunDir, u.sky_zenith_fog.rgb, u.sky_horizon_bloom.rgb));
 
     float3 col;
     float3 em = float3(0.0f);
@@ -1356,9 +1415,10 @@ fragment SceneMRTOut flower_fs(
         em = pointRGB * 0.028f;
     }
 
+    float fBlend = (in.part < 0.5f) ? haze.w : (haze.w * 0.72f);
     SceneMRTOut out;
-    out.color = float4(max(mix(col, air, fog * 0.58f), float3(0.0f)), 1.0f);
-    out.emissiveAndEyeMask = float4(em * (1.0f - fog), 0.0f);
+    out.color = float4(max(mix(col, haze.rgb, fBlend), float3(0.0f)), 1.0f);
+    out.emissiveAndEyeMask = float4(em * (1.0f - haze.w), 0.0f);
     return out;
 }
 
@@ -1387,6 +1447,21 @@ vertex CharOut character_vs(
     Vertex3D v = vertices[vid];
     MeshInstance inst = instances[iid];
     float cloudMorph = clamp(inst.emissive_metallic.w, 0.0f, 1.0f);
+    CharOut out;
+    if (cloudMorph >= 0.72f) {
+        out.position = float4(2.0f, 2.0f, 2.0f, 1.0f);
+        out.worldPos = float3(0.0f);
+        out.worldNormal = float3(0.0f, 1.0f, 0.0f);
+        out.albedo = float3(0.0f);
+        out.emissive = float3(0.0f);
+        out.roughness = 0.5f;
+        out.vertShade = 1.0f;
+        out.matID = 0.0f;
+        out.cloudMorph = cloudMorph;
+        out.localY = 0.0f;
+        return out;
+    }
+
     float3 localP = v.pos_u.xyz;
     float3 localN = v.norm_v.xyz;
     float matID = v.color.w;
@@ -1394,26 +1469,16 @@ vertex CharOut character_vs(
 
     if (cloudMorph > 0.001f) {
         if (matID > 0.5f && matID < 2.5f) {
-            float eyeVis = smoothstep(0.55f, 0.26f, cloudMorph);
+            float eyeVis = smoothstep(0.44f, 0.16f, cloudMorph);
             localP = mix(float3(0.0f, 0.44f, 0.0f), localP, eyeVis);
         } else {
-            float3 center = float3(0.0f, 0.46f, 0.0f);
-            float3 rel = localP - center;
-            float3 sphDir = safeNormalize(rel);
-            float sphM = smoothstep(0.18f, 0.86f, cloudMorph);
-            float3 puffPos = center + sphDir * float3(0.68f, 0.48f, 0.58f);
-            localP = mix(localP, puffPos, sphM);
-            float puff = fbm3(localP * 2.6f + float3(u.camera_pos_time.w * 1.1f, u.camera_pos_time.w * 0.55f, 0.0f));
-            float puff2 = fbm3(localP * 5.0f - float3(0.0f, u.camera_pos_time.w * 0.65f, u.camera_pos_time.w * 0.35f));
-            float3 cloudN = safeNormalize(mix(localN, sphDir, sphM));
-            localP += cloudN * (((puff - 0.34f) * 0.58f + (puff2 - 0.46f) * 0.24f) * sphM);
-            localN = cloudN;
+            float emerge = smoothstep(0.72f, 0.20f, cloudMorph);
+            localP = mix(float3(0.0f, 0.44f, 0.0f), localP, 0.22f + 0.78f * emerge);
         }
     }
 
     float4 world = makeModel(inst) * float4(localP, 1.0f);
 
-    CharOut out;
     out.position = makeVP(u) * world;
     out.worldPos = world.xyz;
     out.worldNormal = transformNormalSafe(inst, localN);
@@ -1431,6 +1496,7 @@ fragment SceneMRTOut character_fs(
     CharOut in [[stage_in]],
     constant FrameUniforms& u [[buffer(1)]]
 ) {
+    if (in.cloudMorph >= 0.72f) discard_fragment();
     float3 n = safeNormalize(in.worldNormal);
     float3 viewDir = safeNormalize(u.camera_pos_time.xyz - in.worldPos);
     if (dot(n, viewDir) < 0.0f) {
@@ -1448,8 +1514,8 @@ fragment SceneMRTOut character_fs(
     float3 linEmissive = pow(max(in.emissive, float3(1.0e-5f)), float3(2.0f));
 
     if (in.matID > 0.5f && in.matID < 2.5f) {
-        if (in.cloudMorph >= 0.55f) discard_fragment();
-        float eyeVis = smoothstep(0.55f, 0.26f, in.cloudMorph);
+        if (in.cloudMorph >= 0.44f) discard_fragment();
+        float eyeVis = smoothstep(0.44f, 0.16f, in.cloudMorph);
         if (in.matID > 1.5f) {
             out.color = float4(0.96f, 0.96f, 0.98f, 1.0f);
             out.emissiveAndEyeMask = float4(0.08f * eyeVis, 0.08f * eyeVis, 0.08f * eyeVis, 0.0f);
@@ -1484,20 +1550,86 @@ fragment SceneMRTOut character_fs(
     float3 creatureCol = bodyCol + glowCol;
 
     if (in.cloudMorph > 0.001f) {
-        float3 puffTop = SUN_DIRECT * 0.50f + float3(0.26f, 0.25f, 0.24f);
-        float3 puffBase = skyAmb * 0.52f + float3(0.14f, 0.19f, 0.30f);
+        float3 puffTop = SUN_DIRECT * 0.50f + float3(0.28f, 0.27f, 0.25f);
+        float3 puffBase = skyAmb * 0.52f + float3(0.16f, 0.20f, 0.30f);
         float3 cloudLit = mix(puffBase, puffTop, smoothstep(-0.35f, 0.85f, dot(n, sunDir) * 0.68f + n.y * 0.44f));
-        float3 silver = SUN_DIRECT * (safePow(1.0f - ndv, 2.4f) * 0.28f);
-        float cm = smoothstep(0.16f, 0.68f, in.cloudMorph);
-        float tintLeak = (1.0f - smoothstep(0.45f, 0.80f, in.cloudMorph)) * 0.22f;
+        float3 silver = SUN_DIRECT * (safePow(1.0f - ndv, 2.4f) * 0.30f);
+        float cm = smoothstep(0.08f, 0.64f, in.cloudMorph);
+        float tintLeak = (1.0f - smoothstep(0.32f, 0.68f, in.cloudMorph)) * 0.26f;
         float3 cloudCol = cloudLit + silver + linAlbedo * tintLeak;
         out.color = float4(mix(creatureCol, cloudCol, cm), 1.0f);
-        out.emissiveAndEyeMask = float4(mix(glowCol, float3(0.03f, 0.04f, 0.05f), cm), 0.0f);
+        out.emissiveAndEyeMask = float4(mix(glowCol, float3(0.05f, 0.05f, 0.04f), cm), 0.0f);
         return out;
     }
 
     out.color = float4(creatureCol, 1.0f);
     out.emissiveAndEyeMask = float4(glowCol, 0.0f);
+    return out;
+}
+
+// MARK: - Pass 4c: Sunlit Floating Air Particles (220 procedural motes)
+
+struct ParticleOut {
+    float4 position [[position]];
+    float2 uv;
+    float3 color;
+};
+
+vertex ParticleOut particle_vs(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant FrameUniforms& u [[buffer(1)]],
+    const device PointLight* lights [[buffer(4)]]
+) {
+    float fi = float(iid);
+    float s0 = hash21(float2(fi * 1.37f, 11.3f));
+    float s1 = hash21(float2(fi * 2.13f, 37.9f));
+    float s2 = hash21(float2(fi * 3.71f, 71.1f));
+    float s3 = hash21(float2(fi * 5.09f, 97.7f));
+
+    float t = u.camera_pos_time.w;
+    float wind = u.viewport_wind.z;
+    float wx = fract(s0 + t * (0.014f + s2 * 0.018f) * wind) * 24.0f - 12.0f + cos(t * (0.45f + s2 * 0.6f) + s1 * 27.1f) * 0.35f;
+    float wz = fract(s1 + t * (0.006f + s3 * 0.009f) * wind) * 18.0f - 11.0f;
+    float wy = 0.40f + s2 * 4.6f + sin(t * (0.65f + s3 * 0.9f) + s0 * 31.4f) * 0.28f;
+    float3 center = float3(wx, wy, wz);
+
+    float3 camP = u.camera_pos_time.xyz;
+    float3 toCam = camP - center;
+    float dist = length(toCam);
+    float3 camFwd = safeNormalize(toCam);
+    float3 camRight = safeNormalize(cross(float3(0.0f, 1.0f, 0.0f), camFwd));
+    float3 camUp = safeNormalize(cross(camFwd, camRight));
+    float3 sunDir = safeNormalize(u.sun_dir_intensity.xyz);
+
+    float2 quad[6] = {
+        float2(-1.0f, -1.0f), float2( 1.0f, -1.0f), float2(-1.0f,  1.0f),
+        float2( 1.0f, -1.0f), float2( 1.0f,  1.0f), float2(-1.0f,  1.0f)
+    };
+    float2 q = quad[vid];
+    float rad = (0.016f + s3 * 0.026f) * (1.0f + smoothstep(5.5f, 1.4f, dist) * 2.4f);
+    float3 wp = center + (camRight * q.x + camUp * q.y) * rad;
+
+    float shimmer = 0.55f + 0.45f * sin(t * (1.8f + s3 * 2.6f) + s0 * 41.2f);
+    float mie = 0.72f + 0.95f * safePow(clamp(dot(-camFwd, sunDir), 0.0f, 1.0f), 2.5f);
+    float alphaEnv = smoothstep(0.9f, 2.2f, dist) * (1.0f - smoothstep(13.0f, 19.0f, dist)) * 0.62f;
+    uint lightCount = uint(u.viewport_wind.w + 0.5f);
+    float3 peerGlow = evalPointLightsShadowed(lights, lightCount, center, float3(0.0f, 1.0f, 0.0f), 0.9f);
+
+    ParticleOut out;
+    out.position = makeVP(u) * float4(wp, 1.0f);
+    out.uv = q;
+    out.color = (float3(1.15f, 0.96f, 0.62f) * (shimmer * mie) + peerGlow * 0.14f) * alphaEnv;
+    return out;
+}
+
+fragment SceneMRTOut particle_fs(ParticleOut in [[stage_in]]) {
+    float r2 = dot(in.uv, in.uv);
+    if (r2 >= 1.0f) discard_fragment();
+    float fall = exp(-r2 * 4.8f) * (1.0f - r2);
+    SceneMRTOut out;
+    out.color = float4(in.color * fall, 0.0f);
+    out.emissiveAndEyeMask = float4(0.0f);
     return out;
 }
 
@@ -1580,33 +1712,45 @@ fragment float4 tonemap_composite_fs(
     float focusZ = clamp(length(u.camera_pos_time.xyz - float3(0.0f, 0.72f, -0.15f)), 3.2f, 28.0f);
 
     float fgCoC = smoothstep(focusZ - 0.5f, focusZ - 3.6f, linZ) * 0.90f;
-    float rawBg = smoothstep(focusZ + 6.0f, focusZ + 85.0f, linZ) * 0.34f;
-    float bgCoC = (rawZ >= 0.9998f) ? 0.05f : rawBg;
+    float distScale = clamp(9.0f / max(focusZ, 3.2f), 0.35f, 1.15f);
+    float bgStart = focusZ + 1.8f * max(focusZ / 8.6f, 1.0f);
+    float bgOptical = clamp((linZ - bgStart) / max(linZ, 1.0f), 0.0f, 1.0f);
+    float rawBg = smoothstep(0.0f, 0.92f, bgOptical) * 0.68f * distScale;
+    float bgCoC = (rawZ >= 0.9998f) ? min(0.42f * distScale, 0.46f) : rawBg;
     float coc = max(fgCoC, bgCoC) * (1.0f - clamp(eyeMask, 0.0f, 1.0f));
 
     float3 sharpCol = sceneTex.sample(linearClampSampler, in.uv).rgb;
     float3 sceneCol = sharpCol;
     if (coc > 0.02f) {
         float2 texel = 1.0f / float2(max(sceneTex.get_width(), 1u), max(sceneTex.get_height(), 1u));
-        float rad = coc * 3.0f;
-        const float2 disc[12] = {
-            float2( 1.0f,  0.0f), float2(-1.0f,  0.0f), float2( 0.0f,  1.0f), float2( 0.0f, -1.0f),
-            float2( 0.707f,  0.707f), float2(-0.707f,  0.707f), float2( 0.707f, -0.707f), float2(-0.707f, -0.707f),
-            float2( 0.48f,  0.22f), float2(-0.48f,  0.22f), float2( 0.22f, -0.48f), float2(-0.22f, -0.48f)
-        };
+        const float GOLDEN_ANGLE = 2.39996323f;
+        float rot = ignJitter(in.position.xy) * 6.2831853f;
+        float maxRad = coc * 8.5f;
         float3 discAcc = sharpCol;
         float wSum = 1.0f;
-        for (int i = 0; i < 12; ++i) {
-            float2 sUv = clamp(in.uv + disc[i] * texel * rad, float2(0.0f), float2(1.0f));
+        for (int i = 0; i < 16; ++i) {
+            float fi = float(i) + 0.5f;
+            float rTap = sqrt(fi / 16.0f) * maxRad;
+            float ang = fi * GOLDEN_ANGLE + rot;
+            float2 sUv = clamp(in.uv + float2(cos(ang), sin(ang)) * texel * rTap, float2(0.0f), float2(1.0f));
             float sZ = linearizeMetalDepth(depthTex.sample(nearestClampSampler, sUv), zNear, zFar);
-            float depthOk = (bgCoC > fgCoC) ? smoothstep(-1.2f, 0.5f, sZ - linZ * 0.85f) : 1.0f;
-            float tapW = mix(0.25f, 1.0f, depthOk);
+            float depthOk = (bgCoC > fgCoC) ? smoothstep(focusZ + 0.5f, bgStart + 0.6f, sZ) : 1.0f;
+            float tapW = mix(0.02f, 1.0f, depthOk);
             discAcc += max(sceneTex.sample(linearClampSampler, sUv).rgb, float3(0.0f)) * tapW;
             wSum += tapW;
         }
         discAcc *= (1.0f / wSum);
-        float3 wideBlur = dofTex.sample(linearClampSampler, in.uv).rgb;
-        float3 bokehCol = mix(discAcc, wideBlur, smoothstep(0.32f, 0.85f, coc));
+        float2 dUv0 = float2(cos(rot), sin(rot)) * texel * 1.25f;
+        float2 dUv1 = float2(-dUv0.y, dUv0.x);
+        float3 wideBlur = max((
+            dofTex.sample(linearClampSampler, clamp(in.uv + dUv0, float2(0.0f), float2(1.0f))).rgb +
+            dofTex.sample(linearClampSampler, clamp(in.uv - dUv0, float2(0.0f), float2(1.0f))).rgb +
+            dofTex.sample(linearClampSampler, clamp(in.uv + dUv1, float2(0.0f), float2(1.0f))).rgb +
+            dofTex.sample(linearClampSampler, clamp(in.uv - dUv1, float2(0.0f), float2(1.0f))).rgb
+        ) * 0.25f, float3(0.0f));
+        float bgClean = wSum / 17.0f;
+        float wideW = smoothstep(0.40f, 0.88f, coc) * ((bgCoC > fgCoC) ? smoothstep(0.65f, 0.95f, bgClean) : 1.0f);
+        float3 bokehCol = mix(discAcc, wideBlur, wideW);
         sceneCol = mix(sharpCol, bokehCol, clamp(coc * 1.12f, 0.0f, 1.0f));
     }
 

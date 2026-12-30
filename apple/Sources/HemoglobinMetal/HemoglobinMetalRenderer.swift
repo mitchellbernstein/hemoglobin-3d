@@ -32,6 +32,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
     private let skyPipeline: MTLRenderPipelineState
     private let lowCloudPipeline: MTLRenderPipelineState
+    private let particlePipeline: MTLRenderPipelineState
     private let hillsPipeline: MTLRenderPipelineState
     private let terrainPipeline: MTLRenderPipelineState
     private let grassPipeline: MTLRenderPipelineState
@@ -148,6 +149,9 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             )
             lowCloudPipeline = try Self.makeLowCloudPipeline(
                 device: device, library: library, label: "Hemoglobin.LowCloud"
+            )
+            particlePipeline = try Self.makeParticlePipeline(
+                device: device, library: library, label: "Hemoglobin.Particles"
             )
             hillsPipeline = try Self.makeScenePipeline(
                 device: device, library: library, label: "Hemoglobin.Hills",
@@ -812,7 +816,11 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
         encoder.setRenderPipelineState(lowCloudPipeline)
         encoder.setDepthStencilState(skyDepthState)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 5)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 7)
+
+        encoder.setRenderPipelineState(particlePipeline)
+        encoder.setDepthStencilState(skyDepthState)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 220)
 
         encoder.endEncoding()
     }
@@ -1299,7 +1307,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         }
         let invW = 1.0 / Float(max(dofA.width, 1))
         let invH = 1.0 / Float(max(dofA.height, 1))
-        for (passIdx, radius) in [Float(1.3), Float(2.5)].enumerated() {
+        for (passIdx, radius) in [Float(1.0), Float(1.35)].enumerated() {
             var hParams = SIMD4<Float>(invW, 0.0, radius, 0.0)
             let hDesc = MTLRenderPassDescriptor()
             hDesc.colorAttachments[0].texture = dofB
@@ -1428,6 +1436,29 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         desc.colorAttachments[0].alphaBlendOperation = .add
         desc.colorAttachments[0].sourceAlphaBlendFactor = .zero
         desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        desc.colorAttachments[1].pixelFormat = .rgba16Float
+        desc.colorAttachments[1].writeMask = []
+        desc.depthAttachmentPixelFormat = .depth32Float
+        return try device.makeRenderPipelineState(descriptor: desc)
+    }
+
+    private static func makeParticlePipeline(
+        device: MTLDevice,
+        library: MTLLibrary,
+        label: String
+    ) throws -> MTLRenderPipelineState {
+        let desc = MTLRenderPipelineDescriptor()
+        desc.label = label
+        desc.vertexFunction = library.makeFunction(name: "particle_vs")
+        desc.fragmentFunction = library.makeFunction(name: "particle_fs")
+        desc.colorAttachments[0].pixelFormat = .rgba16Float
+        desc.colorAttachments[0].isBlendingEnabled = true
+        desc.colorAttachments[0].rgbBlendOperation = .add
+        desc.colorAttachments[0].sourceRGBBlendFactor = .one
+        desc.colorAttachments[0].destinationRGBBlendFactor = .one
+        desc.colorAttachments[0].alphaBlendOperation = .add
+        desc.colorAttachments[0].sourceAlphaBlendFactor = .zero
+        desc.colorAttachments[0].destinationAlphaBlendFactor = .one
         desc.colorAttachments[1].pixelFormat = .rgba16Float
         desc.colorAttachments[1].writeMask = []
         desc.depthAttachmentPixelFormat = .depth32Float

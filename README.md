@@ -1,6 +1,6 @@
 # Hemoglobin-3D
 
-Zero-allocation 3D engine core written in [Blood](https://github.com/anomalyco/blood) (`v0.0.28`) for **macOS/iOS (Swift + Metal)**, **Web (WebGPU / WebGL2 + 65.0 KiB gzipped WASM)**, and **Linux (C11 host + pure-Blood headless software rasterizer)**.
+Zero-allocation 3D engine core written in [Blood](https://github.com/anomalyco/blood) (`v0.0.28`) for **macOS/iOS (Swift + Metal)**, **Web (WebGPU / WebGL2 + 68.2 KiB gzipped WASM)**, and **Linux (C11 host + pure-Blood headless software rasterizer)**.
 
 Showcases an interactive mountain-meadow onboarding scene with **3D volumetric cumulus clouds with interactive drag-to-sculpt creature morphing**, **continuous non-polygonal 3D ridged mountains**, **30k 3-blade curved grass tufts (90k blades)** with a **persistent 64×64 malleable spring-damper bend field**, **2-substep soft-body pass-through physics**, **sunlight & cross-creature glow occlusion shadows**, **4-pass depth-of-field bokeh**, live **`Bring Out a Friend` cloud spawning**, and a 5×3 studio avatar picker.
 
@@ -35,7 +35,7 @@ git clone https://github.com/mitchellbernstein/hemoglobin-3d.git && cd hemoglobi
 
 - **Zero hidden runtime overhead:** No ARC retain/release traffic, no GC, and no Swift runtime inside the core. Hot paths carry `@budget(max_heap_allocs: 0)` and fail tests if a heap allocation appears (including cloud dragging, cursor grass brushing, soft-body overlap physics, and roaming).
 - **One ABI source of truth:** All 8 GPU/FFI structs derive `@repr(C) @derive(abi.C, abi.Metal, abi.Wgsl, Copy)`. Blood emits `generated/hemo_types.{h,metal,wgsl}` with `static_assert` size, alignment, and offset checks (`FrameUniforms` = `288 B`).
-- **Tiny portable core:** Same engine builds to `libhemoglobin.a` (~1.43 MiB) and `web/hemoglobin.wasm` (**172,854 B raw / 66,554 B (65.0 KiB) gzipped**, 0 imports, 40 exports).
+- **Tiny portable core:** Same engine builds to `libhemoglobin.a` (~1.43 MiB) and `web/hemoglobin.wasm` (**185,391 B raw / 69,786 B (68.2 KiB) gzipped**, 0 imports, 40 exports).
 - **Pre-alpha caveats:** Blood is `v0.0.28` (pre-1.0, changing APIs, smaller Xcode debugging surface, small slice-copy across `hemo_copy_*`). For Apple-only production apps leaning on RealityKit/ARKit, Swift + Metal remains the safer default today.
 
 See [`benchmarks/swift_comparison_notes.md`](benchmarks/swift_comparison_notes.md) for full engineering tradeoffs.
@@ -71,7 +71,7 @@ src/
 generated/                  # Blood-emitted hemo.h + hemo_types.{h,metal,wgsl}
 apple/                      # SwiftPM package (macOS 14+ / iOS 17+), XCFramework script, MSL 3.x
 scripts/run-mac-demo.sh     # One-command macOS launcher
-web/                        # WebGPU + WebGL2 demo loading hemoglobin.wasm (65.0 KiB gzip)
+web/                        # WebGPU + WebGL2 demo loading hemoglobin.wasm (68.2 KiB gzip)
 c-host/smoke_host.c         # Strict C11 (-Wall -Wextra -Werror) smoke host over libhemoglobin.a
 ```
 

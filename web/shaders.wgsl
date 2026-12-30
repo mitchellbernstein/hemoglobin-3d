@@ -289,55 +289,76 @@ fn hg_phase(mu: f32, g: f32) -> f32 {
 fn compute_sky_air(ray_dir: vec3<f32>, sun_dir: vec3<f32>) -> vec3<f32> {
     let rd = safe_norm(ray_dir);
     let mu = clamp(dot(rd, sun_dir), -1.0, 1.0);
-    let y = rd.y + 0.032;
-    let fall = sqrt(0.0014 + y * y);
+    let y = rd.y + 0.025;
+    let fall = sqrt(0.0018 + y * y);
     let zenith = u.sky_zenith_fog.rgb;
-    let azure_mid = mix(zenith * 1.35 + vec3<f32>(0.02, 0.14, 0.24), vec3<f32>(0.15, 0.42, 0.88), 0.55);
-    let sun_horizon = u.sky_horizon_bloom.rgb * vec3<f32>(1.14, 0.90, 0.68);
-    let anti_horizon = mix(vec3<f32>(0.42, 0.52, 0.80), u.sky_horizon_bloom.rgb * vec3<f32>(0.82, 0.72, 0.86), 0.48);
+    let azure_mid = mix(zenith * 1.25 + vec3<f32>(0.04, 0.16, 0.26), vec3<f32>(0.20, 0.50, 0.92), 0.55);
+    let sun_horizon = u.sky_horizon_bloom.rgb * vec3<f32>(1.06, 0.98, 0.88);
+    let anti_horizon = mix(vec3<f32>(0.46, 0.62, 0.90), u.sky_horizon_bloom.rgb * vec3<f32>(0.86, 0.88, 0.95), 0.45);
     let horizon = mix(anti_horizon, sun_horizon, smoothstep(-0.35, 0.85, mu));
 
-    let band = exp(-5.6 * fall);
-    let upper = mix(zenith, azure_mid, exp(-2.4 * max(y, 0.0)));
+    let band = exp(-6.0 * fall);
+    let upper = mix(zenith, azure_mid, exp(-2.2 * max(y, 0.0)));
     let high = mix(upper, horizon, band);
-    let low = mix(SKY_BELOW, horizon, exp(-5.2 * fall));
-    var air = mix(low, high, smoothstep(-0.09, 0.06, y));
+    let low = mix(SKY_BELOW, horizon, exp(-5.0 * fall));
+    var air = mix(low, high, smoothstep(-0.08, 0.05, y));
 
-    // Warm Mie solar forward-scattering aureole near low sun.
+    // Gentle sunlit Mie solar aureole without murky purple/brown smog.
     let a = max(0.0, 1.0 - mu);
-    air += SUN_DIRECT * (0.055 * exp(-3.4 * a) + 0.22 * exp(-20.0 * a));
-    // Soft rose-gold horizon glow belt at sunset altitude.
-    air += vec3<f32>(0.36, 0.18, 0.08) * (exp(-14.0 * abs(y)) * smoothstep(-0.2, 0.9, mu) * 0.42);
+    air += SUN_DIRECT * (0.040 * exp(-3.8 * a) + 0.16 * exp(-22.0 * a));
+    air += vec3<f32>(0.22, 0.16, 0.09) * (exp(-16.0 * abs(y)) * smoothstep(-0.15, 0.9, mu) * 0.26);
     return max(air, vec3<f32>(0.0));
 }
 
+fn eval_aerial_haze(dist: f32, world_y: f32, rd: vec3<f32>, sun_dir: vec3<f32>, air: vec3<f32>) -> vec4<f32> {
+    let d_eff = max(dist - 26.0, 0.0);
+    let aerial = 1.0 - exp(-d_eff * 0.0054);
+    let mist_dist = smoothstep(65.0, 175.0, dist);
+    let valley_mist = exp(-max(world_y + 0.4, 0.0) * 0.16) * mist_dist * 0.24;
+    let haze_amt = clamp(aerial * 0.82 + valley_mist, 0.0, 0.78);
+    let sun_dot = clamp(dot(rd, sun_dir), 0.0, 1.0);
+    let sun_glow = pow(max(sun_dot, 1e-5), 3.0) * 0.34;
+    let haze_col = mix(vec3<f32>(0.36, 0.56, 0.90), air * 0.98 + vec3<f32>(0.05, 0.05, 0.04), sun_glow + 0.20);
+    return vec4<f32>(haze_col, haze_amt);
+}
+
 fn hover_cloud_center(idx: u32, time_sec: f32) -> vec4<f32> {
-    var base = vec3<f32>(-4.8, 3.65, -9.0);
-    var rx = 1.85;
+    var base = vec3<f32>(-38.0, 14.2, -62.0);
+    var rx = 11.0;
     var ph = 0.4;
     if (idx == 1u) {
-        base = vec3<f32>(3.9, 3.85, -9.4);
-        rx = 2.05;
-        ph = 1.9;
+        base = vec3<f32>(39.5, 13.0, -60.0);
+        rx = 9.4;
+        ph = 1.3;
     } else if (idx == 2u) {
-        base = vec3<f32>(-9.8, 5.20, -14.8);
-        rx = 2.65;
-        ph = 3.2;
-    } else if (idx >= 3u) {
-        base = vec3<f32>(-0.35, 3.15, -11.5);
-        rx = 1.65;
-        ph = 4.7;
+        base = vec3<f32>(-15.0, 15.8, -54.0);
+        rx = 13.5;
+        ph = 2.2;
+    } else if (idx == 3u) {
+        base = vec3<f32>(20.5, 14.8, -54.0);
+        rx = 11.5;
+        ph = 3.4;
+    } else if (idx == 4u) {
+        base = vec3<f32>(2.2, 11.4, -46.0);
+        rx = 8.8;
+        ph = 4.6;
+    } else if (idx >= 5u) {
+        base = vec3<f32>(4.0, 16.5, 58.0);
+        rx = 12.5;
+        ph = 5.5;
     }
-    let dx = sin(time_sec * 0.22 + ph * 1.7) * 0.25;
-    let dy = sin(time_sec * 0.55 + ph) * 0.16;
+    let dx = sin(time_sec * 0.14 + ph * 1.7) * 0.85;
+    let dy = sin(time_sec * 0.32 + ph) * 0.30;
     return vec4<f32>(base.x + dx, base.y + dy, base.z, rx);
 }
 
 fn hover_cloud_radii(idx: u32) -> vec3<f32> {
-    if (idx == 0u) { return vec3<f32>(1.85, 0.88, 1.28); }
-    if (idx == 1u) { return vec3<f32>(2.05, 0.98, 1.38); }
-    if (idx == 2u) { return vec3<f32>(2.65, 1.25, 1.75); }
-    return vec3<f32>(1.65, 0.78, 1.12);
+    if (idx == 0u) { return vec3<f32>(11.0, 4.8, 6.8); }
+    if (idx == 1u) { return vec3<f32>(9.4, 4.3, 6.0); }
+    if (idx == 2u) { return vec3<f32>(13.5, 6.0, 8.2); }
+    if (idx == 3u) { return vec3<f32>(11.5, 5.2, 7.2); }
+    if (idx == 4u) { return vec3<f32>(8.8, 4.0, 5.8); }
+    return vec3<f32>(12.5, 5.5, 7.8);
 }
 
 fn cloud_coord(p: vec3<f32>) -> vec3<f32> {
@@ -374,8 +395,57 @@ fn intersect_aabb(ro: vec3<f32>, rd: vec3<f32>, bmin: vec3<f32>, bmax: vec3<f32>
     return vec2<f32>(max(0.0, max(tlo.x, max(tlo.y, tlo.z))), min(thi.x, min(thi.y, thi.z)));
 }
 
+fn intersect_sphere(ro: vec3<f32>, rd: vec3<f32>, c: vec3<f32>, r: f32) -> vec2<f32> {
+    let oc = ro - c;
+    let b = dot(oc, rd);
+    let cq = dot(oc, oc) - r * r;
+    let disc = b * b - cq;
+    if (disc <= 0.0) {
+        return vec2<f32>(1e9, -1e9);
+    }
+    let sq = sqrt(disc);
+    return vec2<f32>(-b - sq, -b + sq);
+}
+
+fn intersect_capsule(ro: vec3<f32>, rd: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, r: f32) -> vec2<f32> {
+    var iv = intersect_sphere(ro, rd, pa, r);
+    let sb = intersect_sphere(ro, rd, pb, r);
+    iv = vec2<f32>(min(iv.x, sb.x), max(iv.y, sb.y));
+
+    let ba = pb - pa;
+    let oa = ro - pa;
+    let baba = max(dot(ba, ba), 1e-4);
+    let bard = dot(ba, rd);
+    let baoa = dot(ba, oa);
+    let rdoa = dot(rd, oa);
+    let oaoa = dot(oa, oa);
+    let a = baba - bard * bard;
+    if (a > 1e-4) {
+        let b = baba * rdoa - baoa * bard;
+        let cq = baba * oaoa - baoa * baoa - r * r * baba;
+        let disc = b * b - a * cq;
+        if (disc >= 0.0) {
+            let sq = sqrt(disc);
+            var tlo = (-b - sq) / a;
+            var thi = (-b + sq) / a;
+            if (abs(bard) > 1e-4) {
+                let ty0 = -baoa / bard;
+                let ty1 = (baba - baoa) / bard;
+                tlo = max(tlo, min(ty0, ty1));
+                thi = min(thi, max(ty0, ty1));
+            } else if (baoa < 0.0 || baoa > baba) {
+                thi = -1e9;
+            }
+            if (thi > tlo) {
+                iv = vec2<f32>(min(iv.x, tlo), max(iv.y, thi));
+            }
+        }
+    }
+    return vec2<f32>(max(0.0, iv.x), iv.y);
+}
+
 // ============================================================================
-// Pass 0: Dramatic Golden-Hour Sky + High Cirrus + 3D Baked Cumulus Bank
+// Pass 0: Crisp Daylight-Golden Sky + Delicate High Cirrus + Solar Corona
 // ============================================================================
 
 struct SkyOut {
@@ -413,128 +483,51 @@ fn sky_fs(frag: SkyOut) -> @location(0) vec4<f32> {
     var sky = air;
     let sky_amb = u.fog_color_near.rgb;
 
-    // Subtle upward golden-hour crepuscular light shafts fanning around sun azimuth.
-    if (rd.y > -0.02 && mu > 0.30) {
+    // Gentle sunlit atmospheric shafts fanning around sun azimuth.
+    if (rd.y > -0.02 && mu > 0.35) {
         let az = atan2(rd.x - sun_dir.x * 0.45, max(rd.y + 0.08, 0.05));
         let shafts = pow(max(0.5 + 0.5 * sin(az * 13.0 + time_sec * 0.06), 0.0), 4.0)
                    * pow(max(0.5 + 0.5 * cos(az * 7.0 - 0.8), 0.0), 2.0);
-        let fan_env = exp(-4.8 * a) * smoothstep(-0.02, 0.14, rd.y) * (1.0 - smoothstep(0.32, 0.85, rd.y));
-        sky += SUN_DIRECT * (shafts * fan_env * 0.095);
+        let fan_env = exp(-5.2 * a) * smoothstep(-0.02, 0.14, rd.y) * (1.0 - smoothstep(0.32, 0.85, rd.y));
+        sky += SUN_DIRECT * (shafts * fan_env * 0.065);
     }
 
-    // Layered swept high-altitude cirrus bands from tileable 3D Perlin-Worley volume.
-    if (rd.y > -0.01) {
-        let inv_y = 1.0 / (max(rd.y, 0.0) + 0.16);
-        let c_uv = vec3<f32>(rd.x * inv_y * 0.34 - time_sec * 0.0022, rd.z * inv_y * 0.24, 0.18);
+    // Delicate soft high-altitude sunlit cirrus wisps from tileable 3D Perlin-Worley volume.
+    if (rd.y > 0.0) {
+        let inv_y = 1.0 / (max(rd.y, 0.0) + 0.18);
+        let c_uv = vec3<f32>(rd.x * inv_y * 0.32 - time_sec * 0.0020, rd.z * inv_y * 0.22, 0.18);
         let va0 = textureSampleLevel(cloud_cells_tex, cloud_repeat_samp, c_uv, 0.0);
         let va1 = textureSampleLevel(cloud_cells_tex, cloud_repeat_samp, c_uv * 2.4 + (va0.rga - vec3<f32>(0.5)) * 0.18, 0.0);
-        let cirrus = smoothstep(0.46, 0.78, va0.r * 0.58 + va1.r * 0.42) * smoothstep(-0.01, 0.12, rd.y) * exp(-1.6 * max(rd.y - 0.25, 0.0));
-        let c_tint = mix(sky_amb * 0.65 + vec3<f32>(0.18, 0.22, 0.32), SUN_DIRECT * 0.46 + vec3<f32>(0.22, 0.16, 0.10), smoothstep(0.10, 0.92, mu));
-        sky += c_tint * (cirrus * 0.26);
+        let cirrus = smoothstep(0.48, 0.80, va0.r * 0.58 + va1.r * 0.42) * smoothstep(0.0, 0.14, rd.y) * exp(-1.7 * max(rd.y - 0.26, 0.0));
+        let c_tint = mix(vec3<f32>(0.68, 0.78, 0.94), SUN_DIRECT * 0.34 + vec3<f32>(0.42, 0.40, 0.36), smoothstep(0.10, 0.92, mu));
+        sky += c_tint * (cirrus * 0.18);
     }
 
-    // Subtle 360-degree distant horizon fair-weather cloud rim so rotating back shows sky drama.
-    let rim_env = exp(-18.0 * abs(rd.y - 0.085));
-    if (rim_env > 0.02) {
+    // Subtle bright cream-blue horizon mist rim (never dark purple).
+    let rim_env = exp(-24.0 * abs(rd.y - 0.05));
+    if (rim_env > 0.02 && rd.y > -0.01 && rd.y < 0.12) {
         let r_ang = atan2(rd.x, rd.z);
-        let rn = grad_noise2(vec2<f32>(r_ang * 4.5 + time_sec * 0.006, rd.y * 14.0)) * 0.65
-               + grad_noise2(vec2<f32>(r_ang * 11.0 - time_sec * 0.004, rd.y * 28.0)) * 0.35;
-        let rim_cov = smoothstep(0.50, 0.78, rn) * rim_env * smoothstep(-0.01, 0.05, rd.y);
-        let rim_col = mix(sky_amb * 0.58 + vec3<f32>(0.28, 0.30, 0.38), SUN_DIRECT * 0.44 + vec3<f32>(0.34, 0.24, 0.18), smoothstep(-0.2, 0.85, mu));
-        sky = mix(sky, rim_col, rim_cov * 0.52);
+        let rn = grad_noise2(vec2<f32>(r_ang * 4.5 + time_sec * 0.005, rd.y * 14.0)) * 0.65
+               + grad_noise2(vec2<f32>(r_ang * 10.5 - time_sec * 0.004, rd.y * 26.0)) * 0.35;
+        let rim_cov = smoothstep(0.52, 0.80, rn) * rim_env * smoothstep(-0.01, 0.04, rd.y);
+        let rim_col = mix(sky_amb * 0.72 + vec3<f32>(0.58, 0.64, 0.74), vec3<f32>(0.98, 0.94, 0.88), smoothstep(-0.2, 0.85, mu));
+        sky = mix(sky, rim_col, rim_cov * 0.34);
     }
 
-    // Radiant golden-hour solar corona + crisp disk.
-    sky += SUN_DIRECT * (0.42 * exp(-130.0 * a) + 1.65 * exp(-1100.0 * a));
+    // Crisp afternoon solar corona + bright disk.
+    sky += SUN_DIRECT * (0.34 * exp(-130.0 * a) + 1.35 * exp(-1100.0 * a));
     let disk = smoothstep(0.99945, 0.99982, mu);
-    sky += SUN_DIRECT * (18.0 * disk);
+    sky += SUN_DIRECT * (14.0 * disk);
 
-    // High volumetric cumulus bank behind the alpine peaks (56 steps).
-    let bmin = CLOUD_ORIGIN - CLOUD_SPAN * 0.5;
-    let bmax = CLOUD_ORIGIN + CLOUD_SPAN * 0.5;
-    let bounds = intersect_aabb(ro, rd, bmin, bmax);
-    if (bounds.y > bounds.x) {
-        let steps = 56;
-        let span_t = bounds.y - bounds.x;
-        let step_base = max(0.55, span_t / f32(steps));
-        let jitter = ign_jitter(frag.pos.xy) * 0.50;
-        var t = bounds.x + jitter * step_base;
-        var trans = 1.0;
-        var light_acc = vec3<f32>(0.0);
-        var first_t = 0.0;
-
-        let phase = 0.22 + 0.36 * hg_phase(mu, 0.64) + 0.06 * hg_phase(mu, 0.89) + 0.12 * hg_phase(mu, -0.28);
-        let front_rel = smoothstep(0.03, 0.91, -mu);
-        let bounce_col = vec3<f32>(0.18, 0.22, 0.32);
-        let inv_span = 1.0 / CLOUD_SPAN;
-
-        for (var i: i32 = 0; i < steps; i = i + 1) {
-            if (t >= bounds.y || trans < 0.01) {
-                break;
-            }
-            let ds = step_base * (0.68 + 0.008 * t);
-            let p = ro + rd * t;
-            let uv = cloud_coord(p);
-            let in_box = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 && uv.z >= 0.0 && uv.z <= 1.0;
-            if (!in_box) {
-                t += ds;
-                continue;
-            }
-            var d = textureSampleLevel(cloud_bake_tex, cloud_clamp_samp, uv, 0.0).r - 0.5;
-            if (d < -0.16) {
-                t += ds;
-                continue;
-            }
-            if (d < 0.36) {
-                d = cloud_boundary(p, d, time_sec);
-            }
-            let k = cloud_mask(d);
-            if (k > 0.002) {
-                let uv1 = cloud_coord(p + sun_dir * 1.8);
-                let uv2 = cloud_coord(p + sun_dir * 4.8);
-                let d1 = textureSampleLevel(cloud_bake_tex, cloud_clamp_samp, clamp(uv1, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0).r - 0.5;
-                let k1 = cloud_mask(cloud_boundary(p + sun_dir * 1.8, d1, time_sec));
-                let k2 = cloud_mask(textureSampleLevel(cloud_bake_tex, cloud_clamp_samp, clamp(uv2, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0).r - 0.5);
-
-                let bake_here = textureSampleLevel(cloud_bake_tex, cloud_clamp_samp, uv, 0.0);
-                let bake_far = textureSampleLevel(cloud_bake_tex, cloud_clamp_samp, clamp(uv + sun_dir * inv_span * 8.0, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0);
-                let tau_cache = (1.0 / max(0.022, bake_far.g) - 1.0) / 0.24;
-                let tau = (0.14 * k + 0.52 * k1 + 0.85 * k2) * 2.2 + tau_cache * 0.85;
-
-                let beam = phase * exp(-tau);
-                let multi = (0.406 + 0.103 * mu) * exp(-0.32 * tau)
-                          + (0.221 + 0.020 * mu) * exp(-0.094 * tau)
-                          + 0.068 * exp(-0.034 * tau);
-                let bake_m2 = textureSampleLevel(cloud_bake_tex, cloud_clamp_samp, uv, 2.0);
-                let bake_m3 = textureSampleLevel(cloud_bake_tex, cloud_clamp_samp, clamp(uv + vec3<f32>(0.0, 0.05, 0.0), vec3<f32>(0.0), vec3<f32>(1.0)), 3.0);
-                let indirect = bake_m2.a * 0.34 + bake_m3.a * 0.52;
-
-                let open_sky = bake_here.b;
-                let h_norm = clamp(uv.y, 0.0, 1.0);
-                let powder = 1.0 - exp(-k * 3.8);
-                let relief = mix(1.0, mix(0.36, 1.0, open_sky), front_rel);
-                let fill = sky_amb * (0.16 + 0.24 * h_norm + (0.32 + 0.46 * h_norm) * open_sky)
-                         + bounce_col * (0.16 + 0.10 * (1.0 - h_norm));
-                let c_col = (SUN_DIRECT * (beam * 0.80 + (multi * 0.54 + indirect * 0.42) * (0.56 + 0.50 * powder)) + fill * 0.92) * relief;
-
-                let w = trans * (1.0 - exp(-k * ds * 0.82));
-                first_t += w * t;
-                light_acc += w * c_col;
-                trans -= w;
-            }
-            t += ds;
-        }
-        let travel = first_t + trans * bounds.y;
-        let haze = 1.0 - exp(-0.0022 * travel);
-        let cloud_out = mix(light_acc, air * (1.0 - trans), haze);
-        sky = cloud_out + trans * sky;
-    }
+    // Keep cloud_bake_tex referenced so bind group layout stays unchanged.
+    let _bake_ref = textureSampleLevel(cloud_bake_tex, cloud_clamp_samp, vec3<f32>(0.5, 0.5, 0.5), 0.0).r * 0.0;
+    sky += vec3<f32>(_bake_ref);
 
     return vec4<f32>(max(sky, vec3<f32>(0.0)), 0.0);
 }
 
 // ============================================================================
-// Pass 0b: Hovering Low Volumetric Meadow Clouds + Live Cotton Drag Tether
+// Pass 0b: Unified 6 Sky-Scale Volumetric Cumulus Clouds + Locked Drag Tether
 // ============================================================================
 
 struct LowCloudOut {
@@ -558,7 +551,7 @@ fn low_cloud_vs(
     );
     let q = quad[vid];
 
-    if (iid < 4u) {
+    if (iid < 6u) {
         let cr = hover_cloud_center(iid, t);
         let rads = hover_cloud_radii(iid);
         let c = cr.xyz;
@@ -566,8 +559,8 @@ fn low_cloud_vs(
         let cam_fwd = safe_norm(to_cam);
         let cam_right = safe_norm(cross(vec3<f32>(0.0, 1.0, 0.0), cam_fwd));
         let cam_up = safe_norm(cross(cam_fwd, cam_right));
-        let hw = rads.x * 1.48;
-        let hh = rads.y * 1.62;
+        let hw = rads.x * 1.52;
+        let hh = rads.y * 1.68;
         let wp = c + cam_right * (q.x * hw) + cam_up * (q.y * hh);
         out_v.pos = vp_matrix() * vec4<f32>(wp, 1.0);
         out_v.world_p = wp;
@@ -576,78 +569,102 @@ fn low_cloud_vs(
         return out_v;
     }
 
-    // Instance 4: live volumetric cotton drag tether connecting nearest puff to dragged tip.
+    // Instance 6: live volumetric cotton drag tether + billowing tip puff (or released cocoon).
     let pull = u.cloud_pull_pos_morph;
     if (pull.w <= 0.01) {
         out_v.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         out_v.world_p = vec3<f32>(0.0);
         out_v.center_r = vec4<f32>(0.0);
-        out_v.cloud_idx = 4u;
+        out_v.cloud_idx = 6u;
         return out_v;
     }
-    var best_c = hover_cloud_center(0u, t).xyz;
-    var best_d2 = dot(best_c - pull.xyz, best_c - pull.xyz);
-    for (var k: u32 = 1u; k < 4u; k = k + 1u) {
-        let ck = hover_cloud_center(k, t).xyz;
-        let d2 = dot(ck - pull.xyz, ck - pull.xyz);
-        if (d2 < best_d2) {
-            best_d2 = d2;
-            best_c = ck;
-        }
+    let has_tether = pull.w > 1.005;
+    var anchor = pull.xyz;
+    var mid = pull.xyz;
+    var half_ext = 2.2;
+    if (has_tether) {
+        let anchor_idx = u32(clamp(floor((pull.w - 1.0) * 0.5), 0.0, 5.0));
+        let anchor_c = hover_cloud_center(anchor_idx, t).xyz;
+        let anchor_r = hover_cloud_radii(anchor_idx);
+        anchor = anchor_c + vec3<f32>(0.0, -anchor_r.y * 0.28, anchor_r.z * 0.25);
+        mid = (anchor + pull.xyz) * 0.5;
+        let seg_len = length(pull.xyz - anchor);
+        half_ext = max(seg_len * 0.58 + 3.2, 2.6);
     }
-    let mid = (best_c + pull.xyz) * 0.5;
-    let seg_len = length(pull.xyz - best_c);
     let to_cam = cam_p - mid;
     let cam_fwd = safe_norm(to_cam);
     let cam_right = safe_norm(cross(vec3<f32>(0.0, 1.0, 0.0), cam_fwd));
     let cam_up = safe_norm(cross(cam_fwd, cam_right));
-    let half_ext = max(seg_len * 0.55 + 1.35, 1.9);
     let wp = mid + cam_right * (q.x * half_ext) + cam_up * (q.y * half_ext);
     out_v.pos = vp_matrix() * vec4<f32>(wp, 1.0);
     out_v.world_p = wp;
-    out_v.center_r = vec4<f32>(best_c, pull.w);
-    out_v.cloud_idx = 4u;
+    out_v.center_r = vec4<f32>(anchor, pull.w);
+    out_v.cloud_idx = 6u;
     return out_v;
 }
 
 fn eval_low_puff_density(p: vec3<f32>, c: vec3<f32>, rads: vec3<f32>, idx: u32, t: f32) -> f32 {
     let q = (p - c) / rads;
-    let seed_off = f32(idx) * 3.17;
-    // Asymmetric 6-lobe cumulus turret (flat base + crown + secondary turret + shoulders + wisp).
-    let d0 = 0.92 - length((q - vec3<f32>(0.0, -0.22, 0.0)) * vec3<f32>(0.92, 1.38, 1.05));
-    let d1 = 0.86 - length((q - vec3<f32>(-0.08, 0.22, 0.06)) * vec3<f32>(1.22, 1.12, 1.16));
-    let d2 = 0.78 - length((q - vec3<f32>(0.36, 0.30, -0.04)) * vec3<f32>(1.38, 1.18, 1.25));
-    let d3 = 0.76 - length((q - vec3<f32>(-0.56, -0.04, 0.10)) * vec3<f32>(1.34, 1.28, 1.24));
-    let d4 = 0.74 - length((q - vec3<f32>(0.58, -0.08, -0.08)) * vec3<f32>(1.36, 1.30, 1.28));
-    let d5 = 0.62 - length((q - vec3<f32>(-0.82, -0.18, -0.12)) * vec3<f32>(1.48, 1.55, 1.38));
+    let fi = f32(idx);
+    let s1 = sin(fi * 2.15 + 0.5);
+    let s2 = cos(fi * 1.63);
+    // Unique per-cloud asymmetric billowing cumulus turret (broad flat condensation shelf + domes + shoulders).
+    let d0 = 0.96 - length((q - vec3<f32>(0.0, -0.28, 0.0)) * vec3<f32>(0.86, 1.48, 1.02));
+    let d1 = 0.90 - length((q - vec3<f32>(s1 * 0.14, 0.22, 0.04)) * vec3<f32>(1.20, 1.06, 1.14));
+    let d2 = 0.80 - length((q - vec3<f32>(s2 * 0.44, 0.28 + s1 * 0.06, -0.05)) * vec3<f32>(1.36, 1.14, 1.24));
+    let d3 = 0.78 - length((q - vec3<f32>(-0.56 - s1 * 0.10, -0.08, 0.08)) * vec3<f32>(1.30, 1.26, 1.20));
+    let d4 = 0.76 - length((q - vec3<f32>(0.58 + s2 * 0.08, -0.10, -0.06)) * vec3<f32>(1.32, 1.28, 1.24));
+    let d5 = 0.64 - length((q - vec3<f32>(-s2 * 0.80, -0.20, -0.10)) * vec3<f32>(1.42, 1.52, 1.36));
     let d = max(max(max(d0, d1), max(d2, d3)), max(d4, d5));
-    if (d < -0.45) {
+    if (d < -0.36) {
         return 0.0;
     }
-    let drift = vec3<f32>(-t * 0.025 + seed_off, -t * 0.008, seed_off * 0.43);
-    let n1 = textureSampleLevel(cloud_cells_tex, cloud_repeat_samp, p * 0.34 + drift, 0.0);
-    let n2 = textureSampleLevel(cloud_cells_tex, cloud_repeat_samp, p * 0.82 + (n1.gbr - vec3<f32>(0.5)) * 0.16 + drift * 1.5, 0.0);
-    let billow = 0.40 * cloud_cell_val(n1) + 0.18 * (n1.r - 0.5) + 0.28 * cloud_cell_val(n2);
-    let flat_base = smoothstep(-0.68, -0.16, q.y);
-    return smoothstep(0.05, 0.30, (d + billow * 1.18) * (0.48 + 0.52 * flat_base));
+    let sc_p = (p - c) / max(rads.y, 1.0) * 0.42;
+    let drift = vec3<f32>(-t * 0.012 + fi * 1.93, -t * 0.004, fi * 0.71);
+    let n1 = textureSampleLevel(cloud_cells_tex, cloud_repeat_samp, sc_p * 0.55 + drift, 0.0);
+    let n2 = textureSampleLevel(cloud_cells_tex, cloud_repeat_samp, sc_p * 1.35 + (n1.gbr - vec3<f32>(0.5)) * 0.16 + drift * 1.4, 0.0);
+    let billow = 0.38 * cloud_cell_val(n1) + 0.18 * (n1.r - 0.5) + 0.26 * cloud_cell_val(n2);
+    let flat_base = smoothstep(-0.56, -0.08, q.y);
+    let env = smoothstep(-0.34, 0.22, d);
+    return smoothstep(0.07, 0.34, (d + billow * 0.92 * env) * (0.44 + 0.56 * flat_base));
 }
 
-fn eval_tether_density(p: vec3<f32>, anchor: vec3<f32>, tip: vec3<f32>, pull_w: f32, t: f32) -> f32 {
-    let seg = tip - anchor;
-    let seg_l2 = max(dot(seg, seg), 0.1);
-    let h = clamp(dot(p - anchor, seg) / seg_l2, 0.0, 1.0);
-    let arch = sin(h * 3.14159);
-    let spine = anchor + seg * h + vec3<f32>(sin(h * 4.5 + t * 2.0) * 0.16, 0.0, cos(h * 3.8 - t * 1.6) * 0.12) * arch;
-    let r = (mix(0.68, 0.28, h) + 0.20 * sin(h * 9.42 - t * 3.0) * arch) * (0.55 + 0.45 * pull_w);
-    let d = 1.0 - length(p - spine) / max(r, 0.12);
-    if (d < -0.45) {
+fn eval_tether_density(p: vec3<f32>, anchor: vec3<f32>, tip: vec3<f32>, morph: f32, has_tether: bool, t: f32) -> f32 {
+    let z_scale = clamp((-tip.z) / 14.0, 1.0, 2.8);
+    let puff_r = mix(0.62, 1.02, morph) * mix(1.0, z_scale, smoothstep(0.35, 0.95, morph));
+    let q = (p - tip) / puff_r;
+    let l0 = 0.92 - length(q * vec3<f32>(0.95, 1.12, 1.02));
+    let l1 = 0.78 - length((q - vec3<f32>(-0.34, 0.16, 0.08)) * vec3<f32>(1.18, 1.16, 1.15));
+    let l2 = 0.76 - length((q - vec3<f32>(0.32, 0.12, -0.06)) * vec3<f32>(1.18, 1.18, 1.15));
+    let d_puff = max(l0, max(l1, l2));
+    let puff_vis = smoothstep(0.03, 0.36, morph);
+
+    var d = d_puff;
+    var vis = puff_vis;
+    if (has_tether) {
+        let tether_vis = smoothstep(0.10, 0.60, morph);
+        let seg = tip - anchor;
+        let seg_l2 = max(dot(seg, seg), 0.1);
+        let h = clamp(dot(p - anchor, seg) / seg_l2, 0.0, 1.0);
+        let arch = sin(h * 3.14159);
+        let sway_amp = 0.15 * mix(1.0, 2.4, smoothstep(4.0, 32.0, length(seg)));
+        let spine = anchor + seg * h + vec3<f32>(sin(h * 4.5 + t * 2.0) * sway_amp, 0.0, cos(h * 3.8 - t * 1.6) * sway_amp * 0.72) * arch;
+        let r_neck = mix(2.6, 0.26 * z_scale, h) * (0.55 + 0.45 * tether_vis) + 0.22 * sin(h * 9.42 - t * 2.8) * arch * tether_vis;
+        let d_neck = (1.0 - length(p - spine) / max(r_neck, 0.14)) * smoothstep(0.0, 0.06, h) - (1.0 - tether_vis) * 1.2;
+        let k_s = 0.44;
+        let h_s = max(k_s - abs(d_puff - d_neck), 0.0) / k_s;
+        d = max(d_puff, d_neck) + h_s * h_s * k_s * 0.25;
+        vis = max(puff_vis, tether_vis * (1.0 - smoothstep(0.82, 1.0, h)));
+    }
+    if (d < -0.28 || vis <= 0.005) {
         return 0.0;
     }
-    let n1 = textureSampleLevel(cloud_cells_tex, cloud_repeat_samp, p * 0.65 + vec3<f32>(0.0, t * 0.12, 0.0), 0.0);
-    let n2 = textureSampleLevel(cloud_cells_tex, cloud_repeat_samp, p * 1.45 + (n1.gbr - vec3<f32>(0.5)) * 0.18 - vec3<f32>(t * 0.08, 0.0, 0.0), 0.0);
-    let erode = 0.40 * cloud_cell_val(n1) + 0.18 * (n1.r - 0.5) + 0.26 * cloud_cell_val(n2);
-    let end_fade = (1.0 - smoothstep(0.76, 1.0, h) * 0.22) * smoothstep(0.0, 0.08, h);
-    return smoothstep(0.08, 0.44, d + erode * 1.15) * end_fade * pull_w;
+    let n_scale = 1.0 / max(puff_r, 0.85);
+    let n1 = textureSampleLevel(cloud_cells_tex, cloud_repeat_samp, p * (0.52 * n_scale) + vec3<f32>(-t * 0.03, t * 0.09, 0.0), 0.0);
+    let n2 = textureSampleLevel(cloud_cells_tex, cloud_repeat_samp, p * (1.22 * n_scale) + (n1.gbr - vec3<f32>(0.5)) * 0.16 - vec3<f32>(t * 0.06, 0.0, t * 0.03), 0.0);
+    let erode = 0.42 * cloud_cell_val(n1) + 0.18 * (n1.r - 0.5) + 0.28 * cloud_cell_val(n2);
+    let env = smoothstep(-0.26, 0.18, d);
+    return smoothstep(0.10, 0.38, d + erode * 0.95 * env) * vis;
 }
 
 @fragment
@@ -658,19 +675,24 @@ fn low_cloud_fs(frag: LowCloudOut) -> @location(0) vec4<f32> {
     let sun_dir = safe_norm(u.sun_dir_intensity.xyz);
     let mu = clamp(dot(rd, sun_dir), -1.0, 1.0);
     let sky_amb = u.fog_color_near.rgb;
-    let phase = 0.20 + 0.38 * hg_phase(mu, 0.68) + 0.14 * hg_phase(mu, 0.86) + 0.10 * hg_phase(mu, -0.25);
+    let phase = 0.22 + 0.36 * hg_phase(mu, 0.66) + 0.12 * hg_phase(mu, 0.85) + 0.10 * hg_phase(mu, -0.25);
 
     var t0 = 0.0;
     var t1 = 0.0;
-    let is_tether = frag.cloud_idx >= 4u;
+    let is_tether = frag.cloud_idx >= 6u;
     var c = frag.center_r.xyz;
     var rads = vec3<f32>(1.0);
     let tip = u.cloud_pull_pos_morph.xyz;
     let pull_w = u.cloud_pull_pos_morph.w;
+    let has_tether = pull_w > 1.005;
+    let anchor_idx = floor((pull_w - 1.0) * 0.5);
+    let morph = select(clamp(pull_w, 0.0, 1.0), clamp(pull_w - (1.0 + clamp(anchor_idx, 0.0, 5.0) * 2.0), 0.0, 1.0), has_tether);
+    let z_scale = clamp((-tip.z) / 14.0, 1.0, 2.8);
+    let puff_r = mix(0.62, 1.02, morph) * mix(1.0, z_scale, smoothstep(0.35, 0.95, morph));
 
     if (!is_tether) {
         rads = hover_cloud_radii(frag.cloud_idx);
-        let box_r = rads * 1.48;
+        let box_r = rads * 1.52;
         let oc = (ro - c) / box_r;
         let dv = rd / box_r;
         let a_q = max(dot(dv, dv), 1e-6);
@@ -687,9 +709,14 @@ fn low_cloud_fs(frag: LowCloudOut) -> @location(0) vec4<f32> {
         if (pull_w <= 0.01) {
             discard;
         }
-        let bmin = min(c, tip) - vec3<f32>(1.45);
-        let bmax = max(c, tip) + vec3<f32>(1.45);
-        let iv = intersect_aabb(ro, rd, bmin, bmax);
+        var iv = intersect_sphere(ro, rd, tip, puff_r * 1.65);
+        iv = vec2<f32>(max(0.0, iv.x), iv.y);
+        if (has_tether) {
+            let cap = intersect_capsule(ro, rd, c, tip, 3.0);
+            if (cap.y > cap.x) {
+                iv = select(cap, vec2<f32>(min(iv.x, cap.x), max(iv.y, cap.y)), iv.y > iv.x);
+            }
+        }
         t0 = iv.x;
         t1 = iv.y;
     }
@@ -697,12 +724,13 @@ fn low_cloud_fs(frag: LowCloudOut) -> @location(0) vec4<f32> {
         discard;
     }
 
-    let steps = 28;
+    let steps = 32;
     let ds = (t1 - t0) / f32(steps);
     var march_t = t0 + ign_jitter(frag.pos.xy) * ds;
     var trans = 1.0;
     var light_acc = vec3<f32>(0.0);
     var first_t = 0.0;
+    let t_tap_sc = max(puff_r, 0.85);
 
     for (var i: i32 = 0; i < steps; i = i + 1) {
         if (march_t >= t1 || trans < 0.015) {
@@ -713,9 +741,9 @@ fn low_cloud_fs(frag: LowCloudOut) -> @location(0) vec4<f32> {
         var h_norm = 0.5;
         if (!is_tether) {
             dens = eval_low_puff_density(p, c, rads, frag.cloud_idx, t);
-            h_norm = clamp((p.y - c.y) / max(rads.y, 0.2) * 0.5 + 0.5, 0.0, 1.0);
+            h_norm = clamp((p.y - c.y) / max(rads.y, 0.5) * 0.5 + 0.5, 0.0, 1.0);
         } else {
-            dens = eval_tether_density(p, c, tip, pull_w, t);
+            dens = eval_tether_density(p, c, tip, morph, has_tether, t);
             h_norm = clamp((p.y - min(c.y, tip.y)) / max(abs(c.y - tip.y) + 1.0, 1.0), 0.0, 1.0);
         }
         if (dens > 0.008) {
@@ -723,21 +751,27 @@ fn low_cloud_fs(frag: LowCloudOut) -> @location(0) vec4<f32> {
             var s2 = 0.0;
             var s3 = 0.0;
             if (!is_tether) {
-                s1 = eval_low_puff_density(p + sun_dir * 0.35, c, rads, frag.cloud_idx, t);
-                s2 = eval_low_puff_density(p + sun_dir * 0.95, c, rads, frag.cloud_idx, t);
-                s3 = eval_low_puff_density(p + sun_dir * 1.85, c, rads, frag.cloud_idx, t);
+                s1 = eval_low_puff_density(p + sun_dir * (0.22 * rads.y), c, rads, frag.cloud_idx, t);
+                s2 = eval_low_puff_density(p + sun_dir * (0.62 * rads.y), c, rads, frag.cloud_idx, t);
+                s3 = eval_low_puff_density(p + sun_dir * (1.28 * rads.y), c, rads, frag.cloud_idx, t);
             } else {
-                s1 = eval_tether_density(p + sun_dir * 0.30, c, tip, pull_w, t);
-                s2 = eval_tether_density(p + sun_dir * 0.75, c, tip, pull_w, t);
-                s3 = eval_tether_density(p + sun_dir * 1.35, c, tip, pull_w, t);
+                s1 = eval_tether_density(p + sun_dir * (0.30 * t_tap_sc), c, tip, morph, has_tether, t);
+                s2 = eval_tether_density(p + sun_dir * (0.75 * t_tap_sc), c, tip, morph, has_tether, t);
+                s3 = eval_tether_density(p + sun_dir * (1.35 * t_tap_sc), c, tip, morph, has_tether, t);
             }
-            let tau = (dens * 0.30 + s1 * 1.15 + s2 * 1.45 + s3 * 1.20) * 2.15;
+            let tau = (dens * 0.28 + s1 * 1.12 + s2 * 1.42 + s3 * 1.18) * 2.05;
             let beam = phase * exp(-tau);
-            let multi = 0.52 * exp(-0.34 * tau) + 0.28 * exp(-0.10 * tau);
-            let powder = 1.0 - exp(-dens * 4.2);
-            let fill = sky_amb * (0.20 + 0.54 * h_norm) + vec3<f32>(0.14, 0.22, 0.40) * (0.30 + 0.22 * (1.0 - h_norm));
-            let c_col = SUN_DIRECT * (beam * 0.78 + multi * (0.44 + 0.46 * powder)) + fill * 0.84;
-            let w = trans * (1.0 - exp(-dens * ds * 2.65));
+            let multi = 0.56 * exp(-0.32 * tau) + 0.30 * exp(-0.095 * tau);
+            let powder = 1.0 - exp(-dens * 4.0);
+            let fill = sky_amb * (0.28 + 0.52 * h_norm) + vec3<f32>(0.24, 0.22, 0.24) * (0.36 * (1.0 - h_norm));
+            var c_col = SUN_DIRECT * (beam * 0.82 + multi * (0.48 + 0.44 * powder)) + fill * 0.90;
+            if (is_tether) {
+                let core_d = length(p - tip) / max(puff_r, 0.25);
+                let condense_glow = exp(-core_d * core_d * 2.6) * smoothstep(0.85, 0.35, morph) * smoothstep(0.04, 0.24, morph);
+                c_col += vec3<f32>(1.15, 0.92, 0.68) * (condense_glow * 0.45);
+            }
+            let ext = select(2.55 / max(rads.y * 0.42, 0.65), 2.65, is_tether);
+            let w = trans * (1.0 - exp(-dens * ds * ext));
             first_t += w * march_t;
             light_acc += w * c_col;
             trans -= w;
@@ -751,13 +785,13 @@ fn low_cloud_fs(frag: LowCloudOut) -> @location(0) vec4<f32> {
     }
     let avg_t = first_t / max(alpha, 1e-4);
     let air = compute_sky_air(rd, sun_dir);
-    let haze = 1.0 - exp(-max(avg_t - 6.0, 0.0) * 0.0045);
-    let rgb = mix(light_acc, air * alpha, haze * 0.55);
+    let haze = (1.0 - exp(-max(avg_t - 18.0, 0.0) * 0.0028)) * 0.42;
+    let rgb = mix(light_acc, air * alpha, haze);
     return vec4<f32>(max(rgb, vec3<f32>(0.0)), alpha);
 }
 
 // ============================================================================
-// Pass 1: Fixed World-Space 3-Range Ridged Alpine Amphitheater
+// Pass 1: Fixed World-Space 3-Range Rolling Green Highlands
 // ============================================================================
 
 struct HillOut {
@@ -784,19 +818,18 @@ fn hills_vs(
 }
 
 fn rock_detail(xz: vec2<f32>, y: f32) -> f32 {
-    var p = xz * 0.085;
+    var p = xz * 0.042;
     var acc = 0.0;
-    var amp = 0.52;
+    var amp = 0.50;
     for (var i: i32 = 0; i < 4; i = i + 1) {
         let gv = grad_noise2(p) * 2.0 - 1.0;
         let ridge = 1.0 - abs(gv);
-        acc += ridge * ridge * amp;
+        acc += (ridge * ridge * 0.55 + (gv * 0.5 + 0.5) * 0.45) * amp;
         let np = vec2<f32>(p.x * 1.62 - p.y * 1.32, p.x * 1.32 + p.y * 1.62) + vec2<f32>(3.1, 7.3);
         p = np;
         amp *= 0.48;
     }
-    // Sedimentary cliff strata bands cut by vertical erosion chutes.
-    let strata = sin(y * 0.85 + grad_noise2(xz * 0.04) * 5.2) * 0.08;
+    let strata = sin(y * 0.36 + grad_noise2(xz * 0.022) * 3.8) * 0.04;
     return acc + strata;
 }
 
@@ -811,51 +844,68 @@ fn hills_fs(frag: HillOut) -> @location(0) vec4<f32> {
     let t = u.camera_pos_time.w;
 
     let xz = frag.world_p.xz;
-    let e = 0.45;
+    let r = length(xz);
+    let e = 0.55;
     let r0 = rock_detail(xz, frag.world_p.y);
     let rx = rock_detail(xz + vec2<f32>(e, 0.0), frag.world_p.y);
     let rz = rock_detail(xz + vec2<f32>(0.0, e), frag.world_p.y);
     let grad_xz = vec2<f32>((rx - r0) / e, (rz - r0) / e);
-    let micro = grad_noise2(xz * 0.62) * 0.55 + grad_noise2(xz * 1.55 + vec2<f32>(4.2, -3.1)) * 0.45;
-    let n = safe_norm(frag.world_n + vec3<f32>(-grad_xz.x * 2.1, (micro - 0.5) * 0.22, -grad_xz.y * 2.1));
+    let detail_atten = 1.0 - smoothstep(55.0, 175.0, dist) * 0.72;
+    let rock_bump = smoothstep(48.0, 82.0, r);
+    let micro = grad_noise2(xz * 0.48) * 0.55 + grad_noise2(xz * 1.32 + vec2<f32>(4.2, -3.1)) * 0.45;
+    let n = safe_norm(frag.world_n + vec3<f32>(-grad_xz.x * 0.62 * detail_atten * rock_bump, (micro - 0.5) * 0.08 * detail_atten * rock_bump, -grad_xz.y * 0.62 * detail_atten * rock_bump));
 
     let slope = clamp(n.y, 0.0, 1.0);
-    let h_norm = clamp((frag.world_p.y + 1.0) / 42.0, 0.0, 1.0);
-    let pine_stipple = grad_noise2(xz * 0.85) * 0.55 + grad_noise2(xz * 2.1) * 0.45;
+    let h_norm = clamp((frag.world_p.y + 0.5) / 20.0, 0.0, 1.0);
+    let pine_stipple = grad_noise2(xz * 0.72) * 0.55 + grad_noise2(xz * 1.85) * 0.45;
 
-    let dark_pine = vec3<f32>(0.010, 0.072, 0.028) * (0.70 + 0.60 * pine_stipple);
-    let subalpine = vec3<f32>(0.036, 0.145, 0.042) * (0.76 + 0.46 * micro);
-    let slate_rock = vec3<f32>(0.080, 0.100, 0.145) * (0.72 + 0.54 * r0);
-    let warm_scree = vec3<f32>(0.145, 0.132, 0.118) * (0.78 + 0.40 * micro);
-    let snow_cap = vec3<f32>(0.86, 0.91, 0.98);
+    // Lush rolling sunlit olive-emerald highlands -> deep forest-pine hollows -> dark blue-slate upper crests (no white snow caps).
+    let pasture = vec3<f32>(0.068, 0.195, 0.030) * (0.78 + 0.42 * micro);
+    let dark_pine = vec3<f32>(0.016, 0.074, 0.030) * (0.72 + 0.52 * pine_stipple);
+    let ridge_slate = vec3<f32>(0.048, 0.086, 0.118) * (0.76 + 0.44 * r0);
 
-    let tree_line = 1.0 - smoothstep(0.24, 0.46, h_norm + (micro - 0.5) * 0.16);
-    let cliff_mask = 1.0 - smoothstep(0.52, 0.80, slope);
-    var albedo = mix(warm_scree, subalpine, smoothstep(0.08, 0.42, slope) * tree_line);
-    albedo = mix(albedo, dark_pine, tree_line * smoothstep(0.45, 0.82, slope) * 0.85);
-    albedo = mix(albedo, slate_rock, cliff_mask * 0.90);
+    let hollow_mask = (1.0 - smoothstep(0.62, 0.90, slope)) * 0.65 + (1.0 - smoothstep(0.18, 0.62, pine_stipple)) * 0.35;
+    let upper_crest = smoothstep(0.50, 0.94, h_norm + (r0 - 0.5) * 0.22);
+    var albedo = mix(pasture, dark_pine, clamp(hollow_mask * 0.72, 0.0, 0.85));
+    albedo = mix(albedo, ridge_slate, upper_crest * 0.62 + (1.0 - smoothstep(0.54, 0.80, slope)) * 0.36);
 
-    // Alpine snow/limestone crests resting on mid & far ridges and couloirs.
-    let snow_height = smoothstep(0.34, 0.58, h_norm + (r0 - 0.5) * 0.22);
-    let snow_slope = smoothstep(0.40, 0.72, slope + 0.06);
-    let snow_mask = snow_height * snow_slope;
-    albedo = mix(albedo, snow_cap, snow_mask * 0.92);
-
-    let c_shadow = mix(0.62, 1.0, cloud_shadow(xz * 0.35, t * 0.45));
+    let c_shadow = mix(0.64, 1.0, cloud_shadow(xz * 0.32, t * 0.45));
     let ndl = clamp(dot(n, sun_dir), 0.0, 1.0);
     let ndv = clamp(dot(n, -rd), 0.0, 1.0);
     let key = SUN_DIRECT * (ndl * c_shadow * 0.68);
-    let fill = sky_amb * ((0.30 + 0.70 * clamp(n.y, 0.0, 1.0)) * 0.50);
+    let fill = sky_amb * ((0.28 + 0.72 * clamp(n.y, 0.0, 1.0)) * 0.48);
     let rim = pow(max(1.0 - ndv, 1e-5), 3.0) * smoothstep(-0.05, 0.85, dot(rd, sun_dir) + 0.25);
-    let lit = albedo * (key + fill) + SUN_DIRECT * (rim * 0.16 * (0.28 + 0.72 * h_norm));
+    var lit_mtn = albedo * (key + fill) + SUN_DIRECT * (rim * 0.12 * (0.28 + 0.72 * h_norm));
+    lit_mtn = mix(lit_mtn, lit_mtn * 0.76 + vec3<f32>(0.04, 0.08, 0.13), smoothstep(82.0, 195.0, dist) * 0.46);
 
-    // Multi-plane cool sapphire-periwinkle aerial scatter (warm air only near sun azimuth).
+    // Seamless sunlit emerald meadow grass climbing up onto lower & mid highland slopes.
+    let g_bounce = u.ground_ambient_exposure.rgb;
+    let far_gust = pow(max(sin(dot(xz, vec2<f32>(0.42, 0.28)) - t * 2.05) * 0.5 + 0.5, 1e-5), 2.0);
+    let blade_micro = value_noise(xz * 3.8 + vec2<f32>(0.0, -t * 0.15)) * 0.5 + grad_noise2(xz * 0.14) * 0.5;
+    var meadow_albedo = mix(vec3<f32>(0.028, 0.128, 0.015), vec3<f32>(0.096, 0.268, 0.024), smoothstep(0.16, 0.84, blade_micro));
+    meadow_albedo += vec3<f32>(0.11, 0.21, 0.022) * far_gust * 0.42;
+    let fleck = smoothstep(0.84, 0.93, value_noise(xz * 2.4 + vec2<f32>(13.7, -9.2)));
+    let fleck_env = smoothstep(5.0, 14.0, r) * (1.0 - smoothstep(28.0, 62.0, r));
+    meadow_albedo = mix(meadow_albedo, vec3<f32>(0.55, 0.54, 0.46), fleck * fleck_env * 0.34);
+    let c_shadow_near = cloud_shadow(xz, t);
+    let direct_meadow = SUN_DIRECT * (ndl * c_shadow_near * 0.56);
+    let amb_meadow = sky_amb * (0.24 + 0.36 * clamp(n.y, 0.0, 1.0)) + g_bounce * 0.16;
+    let far_back_sun = pow(max(clamp(dot(rd, sun_dir), 0.0, 1.0), 1e-5), 2.6) * c_shadow_near;
+    let lit_meadow = meadow_albedo * (direct_meadow + amb_meadow)
+        + vec3<f32>(0.26, 0.40, 0.045) * SUN_DIRECT * (far_back_sun * 0.28);
+
+    let stitch_lock = 1.0 - smoothstep(48.0, 68.0, r);
+    let pasture_noise = (micro - 0.5) * 3.8 + (r0 - 0.5) * 3.2;
+    let elev_meadow = 1.0 - smoothstep(2.6, 10.5, frag.world_p.y + pasture_noise);
+    let slope_meadow = smoothstep(0.60, 0.88, slope);
+    let range_meadow = 1.0 - smoothstep(90.0, 175.0, r);
+    let meadow_mask = clamp(max(stitch_lock, elev_meadow * slope_meadow * range_meadow), 0.0, 1.0);
+    let lit = mix(lit_mtn, lit_meadow, meadow_mask);
+
+    // Unified Rayleigh/Mie atmospheric perspective shared identically with terrain & grass.
     let air = compute_sky_air(rd, sun_dir);
-    let sun_az = pow(max(dot(rd, sun_dir), 0.0), 3.0) * 0.52;
-    let range_cool = mix(vec3<f32>(0.20, 0.38, 0.76), air, sun_az);
-    let valley_mist = exp(-max(frag.world_p.y + 0.4, 0.0) * 0.24) * (0.14 + 0.24 * smoothstep(80.0, 210.0, dist));
-    let aerial = 1.0 - exp(-max(dist - 58.0, 0.0) * 0.0052);
-    let col = mix(lit, range_cool, clamp(aerial * 0.66 + valley_mist * 0.58, 0.0, 0.68));
+    let haze = eval_aerial_haze(dist, frag.world_p.y, rd, sun_dir, air);
+    let col = mix(lit, haze.rgb, haze.w);
     return vec4<f32>(max(col, vec3<f32>(0.0)), 0.0);
 }
 
@@ -907,20 +957,21 @@ fn terrain_fs(frag: TerrainOut) -> @location(0) vec4<f32> {
     let s_shadow = eval_sun_shadow(frag.world_p, sun_dir);
     let ao = eval_contact_ao(xz);
 
-    let deep_moss = vec3<f32>(0.014, 0.048, 0.009);
-    let lush_turf = vec3<f32>(0.068, 0.168, 0.022);
+    let deep_moss = vec3<f32>(0.010, 0.044, 0.008);
+    let lush_turf = vec3<f32>(0.046, 0.162, 0.018);
     let near_albedo = mix(deep_moss, lush_turf, smoothstep(0.18, 0.86, turf));
 
     // Seamless distant meadow grass-canopy illusion (`r = 12..90m`) matching 3D blade tips & wind gusts.
     let far_gust = pow(max(sin(dot(xz, vec2<f32>(0.42, 0.28)) - t * 2.05) * 0.5 + 0.5, 1e-5), 2.0);
     let blade_micro = value_noise(xz * 3.8 + vec2<f32>(0.0, -t * 0.15)) * 0.5 + grad_noise2(xz * 0.14) * 0.5;
-    var far_albedo = mix(vec3<f32>(0.022, 0.088, 0.012), vec3<f32>(0.115, 0.255, 0.028), smoothstep(0.16, 0.84, blade_micro));
-    far_albedo += vec3<f32>(0.09, 0.16, 0.018) * far_gust * 0.42;
-    // Tiny scattered distant wildflower flecks so horizon meadow reads lush instead of blank green.
-    let fleck = smoothstep(0.86, 0.94, value_noise(xz * 2.6 + vec2<f32>(13.7, -9.2)));
-    far_albedo = mix(far_albedo, vec3<f32>(0.55, 0.54, 0.46), fleck * 0.36 * (1.0 - smoothstep(26.0, 68.0, r)));
+    var far_albedo = mix(vec3<f32>(0.028, 0.128, 0.015), vec3<f32>(0.096, 0.268, 0.024), smoothstep(0.16, 0.84, blade_micro));
+    far_albedo += vec3<f32>(0.11, 0.21, 0.022) * far_gust * 0.42;
+    // Soft scattered distant wildflower flecks across r = 6..58m matching radial Cauchy field.
+    let fleck = smoothstep(0.84, 0.93, value_noise(xz * 2.4 + vec2<f32>(13.7, -9.2)));
+    let fleck_env = smoothstep(5.0, 14.0, r) * (1.0 - smoothstep(28.0, 62.0, r));
+    far_albedo = mix(far_albedo, vec3<f32>(0.55, 0.54, 0.46), fleck * fleck_env * 0.34);
 
-    let blend_far = smoothstep(10.0, 28.0, r);
+    let blend_far = smoothstep(5.5, 22.0, r);
     let albedo = mix(near_albedo, far_albedo, blend_far);
 
     let to_pt = frag.world_p - u.camera_pos_time.xyz;
@@ -932,15 +983,13 @@ fn terrain_fs(frag: TerrainOut) -> @location(0) vec4<f32> {
     let direct_l = SUN_DIRECT * (ndl * c_shadow * s_shadow * mix(0.48, 0.56, blend_far));
     let amb_l = sky_amb * ((0.24 + 0.36 * clamp(n.y, 0.0, 1.0)) * ao) + g_bounce * (0.16 * ao);
     var col = albedo * (direct_l + amb_l) + pt_light * (0.06 + albedo * 0.45)
-        + vec3<f32>(0.28, 0.38, 0.045) * SUN_DIRECT * (far_back_sun * 0.24);
+        + vec3<f32>(0.26, 0.40, 0.045) * SUN_DIRECT * (far_back_sun * 0.28);
 
     let air = compute_sky_air(rd, sun_dir);
-    let fog = clamp(1.0 - exp(-max(dist - 36.0, 0.0) * 0.0055), 0.0, 0.46);
-    let sun_az = pow(max(dot(rd, sun_dir), 0.0), 3.0) * 0.32;
-    let fog_col = mix(vec3<f32>(0.18, 0.34, 0.62), air, sun_az);
-    col = mix(col, fog_col, fog);
+    let haze = eval_aerial_haze(dist, frag.world_p.y, rd, sun_dir, air);
+    col = mix(col, haze.rgb, haze.w);
 
-    let bloom_w = clamp((pt_light.r + pt_light.g + pt_light.b) * 0.022, 0.0, 0.16) * (1.0 - fog);
+    let bloom_w = clamp((pt_light.r + pt_light.g + pt_light.b) * 0.022, 0.0, 0.16) * (1.0 - haze.w);
     return vec4<f32>(max(col, vec3<f32>(0.0)), bloom_w);
 }
 
@@ -988,13 +1037,15 @@ fn grass_vs(
     let t = u.camera_pos_time.w;
     let wind = u.viewport_wind.z;
     let r_xz = length(tuft_base.xz);
-    let far_taper = 1.0 - smoothstep(22.0, 38.0, r_xz);
-    let fog = clamp(1.0 - exp(-max(dist - 36.0, 0.0) * 0.0055), 0.0, 0.46);
+    let far_taper = 1.0 - smoothstep(16.0, 42.0, r_xz);
     let sun_dir = safe_norm(u.sun_dir_intensity.xyz);
     let sky_amb = u.fog_color_near.rgb;
     let view_dir = safe_norm(to_cam);
     let rd = -view_dir;
-    let air = compute_sky_air(rd, sun_dir);
+    let raw_air = compute_sky_air(rd, sun_dir);
+    let haze = eval_aerial_haze(dist, tuft_base.y, rd, sun_dir, raw_air);
+    let fog = haze.w;
+    let air = haze.rgb;
     let view_dir_xz = safe_norm(vec3<f32>(to_cam.x, 0.0, to_cam.z));
     let cam_right = safe_norm(cross(vec3<f32>(0.0, 1.0, 0.0), view_dir_xz));
     let cam_up = safe_norm(cross(cam_right, view_dir));
@@ -1090,18 +1141,19 @@ fn grass_vs(
         let horiz = blade_len * s * sin(mid_ang);
         let vert = max(0.018, blade_len * s * cos(mid_ang));
 
-        let dist_w = mix(1.0, 1.55, smoothstep(10.0, 34.0, dist));
+        let dist_w = mix(1.0, 1.80, smoothstep(8.0, 36.0, dist));
         let side_dir = safe_norm(mix(vec3<f32>(cos(yaw), 0.0, sin(yaw)), cam_right, 0.45));
         let wp = base_p + side_dir * (side_sign * base_hw * w_fac * sc * dist_w)
             + vec3<f32>(bend_dir.x * horiz, vert, bend_dir.y * horiz);
 
         let bent_n = safe_norm(mix(vec3<f32>(bend_dir.x * sin(seg_ang), max(0.22, cos(seg_ang)), bend_dir.y * sin(seg_ang)), vec3<f32>(0.0, 1.0, 0.0), 0.45));
         let shade_var = 0.72 + 0.42 * sin(phase * 3.0);
-        let root_col = vec3<f32>(0.008, 0.040, 0.006);
-        let tip_col = vec3<f32>(0.125, 0.285, 0.030) * shade_var;
+        let root_lift = smoothstep(9.0, 24.0, r_xz);
+        let root_col = mix(vec3<f32>(0.006, 0.036, 0.005), vec3<f32>(0.032, 0.128, 0.014), root_lift);
+        let tip_col = vec3<f32>(0.092, 0.270, 0.024) * shade_var;
         var base_col = mix(root_col, tip_col, pow(max(s, 1e-5), 0.82));
-        base_col += vec3<f32>(0.15, 0.23, 0.028) * (gust_wave * s * 0.48);
-        base_col += vec3<f32>(0.06, 0.10, 0.02) * (crush * (0.35 + 0.65 * s));
+        base_col += vec3<f32>(0.11, 0.21, 0.022) * (gust_wave * s * 0.44);
+        base_col += vec3<f32>(0.05, 0.09, 0.018) * (crush * (0.35 + 0.65 * s));
 
         let ndl = clamp(dot(bent_n, sun_dir), 0.0, 1.0);
         let sun_wrap = 0.18 + 0.82 * ndl;
@@ -1112,7 +1164,7 @@ fn grass_vs(
         let key_l = SUN_DIRECT * (sun_wrap * c_shadow * s_shadow * 0.46);
         let amb_l = sky_amb * ((0.20 + 0.34 * s) * mix(ao, 1.0, s * 0.35));
         let col = base_col * (key_l + amb_l)
-            + vec3<f32>(0.38, 0.48, 0.07) * SUN_DIRECT * (back_sun * 0.44)
+            + vec3<f32>(0.34, 0.48, 0.06) * SUN_DIRECT * (back_sun * 0.44)
             + SUN_DIRECT * (sheen * 0.10)
             + pt_light * (0.14 + 0.24 * s);
 
@@ -1122,7 +1174,7 @@ fn grass_vs(
         out_v.kind_fog = vec2<f32>(0.0, fog);
         out_v.phase_bloom = vec2<f32>(phase, clamp((pt_light.r + pt_light.g + pt_light.b) * 0.030 * s, 0.0, 0.18));
         out_v.pt_glow = pt_light;
-        out_v.air_col = mix(vec3<f32>(0.18, 0.34, 0.62), air, pow(max(dot(rd, sun_dir), 0.0), 3.0) * 0.32);
+        out_v.air_col = air;
         return out_v;
     }
 
@@ -1162,7 +1214,7 @@ fn grass_vs(
         out_v.kind_fog = vec2<f32>(3.0, fog);
         out_v.phase_bloom = vec2<f32>(base_phase, 0.0);
         out_v.pt_glow = pt_light;
-        out_v.air_col = mix(vec3<f32>(0.18, 0.34, 0.62), air, pow(max(dot(rd, sun_dir), 0.0), 3.0) * 0.32);
+        out_v.air_col = air;
         return out_v;
     }
 
@@ -1182,7 +1234,7 @@ fn grass_vs(
     out_v.kind_fog = vec2<f32>(kind, fog);
     out_v.phase_bloom = vec2<f32>(base_phase, clamp((pt_light.r + pt_light.g + pt_light.b) * 0.015, 0.0, 0.06));
     out_v.pt_glow = pt_light;
-    out_v.air_col = mix(vec3<f32>(0.18, 0.34, 0.62), air, pow(max(dot(rd, sun_dir), 0.0), 3.0) * 0.32);
+    out_v.air_col = air;
     return out_v;
 }
 
@@ -1219,7 +1271,7 @@ fn grass_fs(frag: GrassOut) -> @location(0) vec4<f32> {
     let disc_mask = 1.0 - smoothstep(0.24, 0.34, r);
     let disc_col = vec3<f32>(0.88, 0.48, 0.04) * shade_rgb;
     var col = mix(petal_col, disc_col, disc_mask);
-    col = mix(col, fog_col, fog * 0.58);
+    col = mix(col, fog_col, fog * 0.72);
     return vec4<f32>(col, frag.phase_bloom.y * (1.0 - fog));
 }
 
@@ -1243,30 +1295,31 @@ fn character_vs(
     @location(2) color: vec4<f32>,
     @builtin(instance_index) iid: u32,
 ) -> CharOut {
+    var out_v: CharOut;
     let inst = mesh_instances[iid];
     let cloud_morph = clamp(inst.emissive_metallic.w, 0.0, 1.0);
+    if (cloud_morph >= 0.72) {
+        out_v.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        out_v.world_p = vec3<f32>(0.0);
+        out_v.world_n = vec3<f32>(0.0, 1.0, 0.0);
+        out_v.vert_col = vec4<f32>(0.0);
+        out_v.local_y = 0.0;
+        out_v.inst_idx = iid;
+        return out_v;
+    }
+
     var local_p = pos_u.xyz;
-    var local_n = norm_v.xyz;
+    let local_n = norm_v.xyz;
     let mat_id = color.w;
     let orig_y = local_p.y;
 
     if (cloud_morph > 0.001) {
         if (mat_id > 0.5 && mat_id < 2.5) {
-            // Keep eyes 100% hidden while pinched as a pure cloud; emerge cleanly below morph=0.55.
-            let eye_vis = smoothstep(0.55, 0.26, cloud_morph);
+            let eye_vis = smoothstep(0.44, 0.16, cloud_morph);
             local_p = mix(vec3<f32>(0.0, 0.44, 0.0), local_p, eye_vis);
         } else {
-            let center = vec3<f32>(0.0, 0.46, 0.0);
-            let rel = local_p - center;
-            let sph_dir = safe_norm(rel);
-            let sph_m = smoothstep(0.18, 0.86, cloud_morph);
-            let puff_pos = center + sph_dir * vec3<f32>(0.68, 0.48, 0.58);
-            local_p = mix(local_p, puff_pos, sph_m);
-            let puff = fbm3(local_p * 2.6 + vec3<f32>(u.camera_pos_time.w * 1.1, u.camera_pos_time.w * 0.55, 0.0));
-            let puff2 = fbm3(local_p * 5.0 - vec3<f32>(0.0, u.camera_pos_time.w * 0.65, u.camera_pos_time.w * 0.35));
-            let cloud_n = safe_norm(mix(local_n, sph_dir, sph_m));
-            local_p += cloud_n * (((puff - 0.34) * 0.58 + (puff2 - 0.46) * 0.24) * sph_m);
-            local_n = cloud_n;
+            let emerge = smoothstep(0.72, 0.20, cloud_morph);
+            local_p = mix(vec3<f32>(0.0, 0.44, 0.0), local_p, 0.22 + 0.78 * emerge);
         }
     }
 
@@ -1281,7 +1334,6 @@ fn character_vs(
         c2 * (local_n.z / max(dot(c2, c2), 1e-6))
     );
 
-    var out_v: CharOut;
     out_v.pos = vp_matrix() * world_p4;
     out_v.world_p = world_p4.xyz;
     out_v.world_n = world_n;
@@ -1295,6 +1347,9 @@ fn character_vs(
 fn character_fs(frag: CharOut) -> @location(0) vec4<f32> {
     let inst = mesh_instances[frag.inst_idx];
     let cloud_morph = clamp(inst.emissive_metallic.w, 0.0, 1.0);
+    if (cloud_morph >= 0.72) {
+        discard;
+    }
     let lin_albedo = pow(max(inst.albedo_roughness.rgb, vec3<f32>(1e-5)), vec3<f32>(2.15));
     let lin_emissive = pow(max(inst.emissive_metallic.rgb, vec3<f32>(1e-5)), vec3<f32>(2.0));
     let mat_id = frag.vert_col.w;
@@ -1313,10 +1368,10 @@ fn character_fs(frag: CharOut) -> @location(0) vec4<f32> {
     let one_m_ndv = max(1.0 - ndv, 1e-5);
 
     if (mat_id > 0.5 && mat_id < 2.5) {
-        if (cloud_morph >= 0.55) {
+        if (cloud_morph >= 0.44) {
             discard;
         }
-        let eye_vis = smoothstep(0.55, 0.26, cloud_morph);
+        let eye_vis = smoothstep(0.44, 0.16, cloud_morph);
         if (mat_id < 1.5) {
             let rim = pow(one_m_ndv, 4.0) * 0.025;
             let eye_col = vec3<f32>(0.004, 0.005, 0.008) + lin_albedo * rim;
@@ -1352,16 +1407,15 @@ fn character_fs(frag: CharOut) -> @location(0) vec4<f32> {
     let bloom_w = clamp(0.18 + fresnel * 0.78 + select(0.0, 0.14, is_accent), 0.0, 1.0) * mix(0.40, 1.0, belly_ao);
 
     if (cloud_morph > 0.001) {
-        // Pure cream-gold / cool-azure volumetric cloud shading at high morph; companion hue fades in gradually.
-        let puff_top = SUN_DIRECT * 0.50 + vec3<f32>(0.26, 0.25, 0.24);
-        let puff_base = sky_amb * 0.52 + vec3<f32>(0.14, 0.19, 0.30);
+        let puff_top = SUN_DIRECT * 0.50 + vec3<f32>(0.28, 0.27, 0.25);
+        let puff_base = sky_amb * 0.52 + vec3<f32>(0.16, 0.20, 0.30);
         let cloud_lit = mix(puff_base, puff_top, smoothstep(-0.35, 0.85, dot(n, l) * 0.68 + n.y * 0.44));
-        let silver = SUN_DIRECT * (pow(one_m_ndv, 2.4) * 0.28);
+        let silver = SUN_DIRECT * (pow(one_m_ndv, 2.4) * 0.30);
         let pure_cloud = cloud_lit + silver;
-        let cm = smoothstep(0.16, 0.68, cloud_morph);
-        let tint_leak = (1.0 - smoothstep(0.45, 0.80, cloud_morph)) * 0.22;
+        let cm = smoothstep(0.08, 0.64, cloud_morph);
+        let tint_leak = (1.0 - smoothstep(0.32, 0.68, cloud_morph)) * 0.26;
         let cloud_col = pure_cloud + lin_albedo * tint_leak;
-        return vec4<f32>(mix(creature_col, cloud_col, cm), mix(bloom_w, 0.08, cm));
+        return vec4<f32>(mix(creature_col, cloud_col, cm), mix(bloom_w, 0.10, cm));
     }
 
     return vec4<f32>(creature_col, bloom_w);
@@ -1415,6 +1469,72 @@ fn halo_fs(frag: HaloOut) -> @location(0) vec4<f32> {
         discard;
     }
     let fall = exp(-r2 * 4.2) * (1.0 - r2);
+    return vec4<f32>(frag.color * fall, 0.0);
+}
+
+// ============================================================================
+// Pass 4c: Sunlit Floating Air Particles (220 procedural motes, zero CPU allocs)
+// ============================================================================
+
+struct ParticleOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec3<f32>,
+};
+
+@vertex
+fn particle_vs(
+    @builtin(vertex_index) vid: u32,
+    @builtin(instance_index) iid: u32,
+) -> ParticleOut {
+    let fi = f32(iid);
+    let s0 = hash21(vec2<f32>(fi * 1.37, 11.3));
+    let s1 = hash21(vec2<f32>(fi * 2.13, 37.9));
+    let s2 = hash21(vec2<f32>(fi * 3.71, 71.1));
+    let s3 = hash21(vec2<f32>(fi * 5.09, 97.7));
+
+    let t = u.camera_pos_time.w;
+    let wind = u.viewport_wind.z;
+    let wx = fract(s0 + t * (0.014 + s2 * 0.018) * wind) * 24.0 - 12.0 + cos(t * (0.45 + s2 * 0.6) + s1 * 27.1) * 0.35;
+    let wz = fract(s1 + t * (0.006 + s3 * 0.009) * wind) * 18.0 - 11.0;
+    let wy = 0.40 + s2 * 4.6 + sin(t * (0.65 + s3 * 0.9) + s0 * 31.4) * 0.28;
+    let center = vec3<f32>(wx, wy, wz);
+
+    let cam_p = u.camera_pos_time.xyz;
+    let to_cam = cam_p - center;
+    let dist = length(to_cam);
+    let cam_fwd = safe_norm(to_cam);
+    let cam_right = safe_norm(cross(vec3<f32>(0.0, 1.0, 0.0), cam_fwd));
+    let cam_up = safe_norm(cross(cam_fwd, cam_right));
+    let sun_dir = safe_norm(u.sun_dir_intensity.xyz);
+
+    var quad = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, 1.0),
+        vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+    );
+    let q = quad[vid];
+    let rad = (0.016 + s3 * 0.026) * (1.0 + smoothstep(5.5, 1.4, dist) * 2.4);
+    let wp = center + (cam_right * q.x + cam_up * q.y) * rad;
+
+    let shimmer = 0.55 + 0.45 * sin(t * (1.8 + s3 * 2.6) + s0 * 41.2);
+    let mie = 0.72 + 0.95 * pow(max(clamp(dot(-cam_fwd, sun_dir), 0.0, 1.0), 1e-5), 2.5);
+    let alpha_env = smoothstep(0.9, 2.2, dist) * (1.0 - smoothstep(13.0, 19.0, dist)) * 0.62;
+    let peer_glow = eval_point_lights_shadowed(center, vec3<f32>(0.0, 1.0, 0.0), 0.9);
+
+    var out_v: ParticleOut;
+    out_v.pos = vp_matrix() * vec4<f32>(wp, 1.0);
+    out_v.uv = q;
+    out_v.color = (vec3<f32>(1.15, 0.96, 0.62) * (shimmer * mie) + peer_glow * 0.14) * alpha_env;
+    return out_v;
+}
+
+@fragment
+fn particle_fs(frag: ParticleOut) -> @location(0) vec4<f32> {
+    let r2 = dot(frag.uv, frag.uv);
+    if (r2 >= 1.0) {
+        discard;
+    }
+    let fall = exp(-r2 * 4.8) * (1.0 - r2);
     return vec4<f32>(frag.color * fall, 0.0);
 }
 
@@ -1509,35 +1629,46 @@ fn tonemap_fs(frag: FullOut) -> @location(0) vec4<f32> {
     let focus_z = clamp(length(u.camera_pos_time.xyz - vec3<f32>(0.0, 0.72, -0.15)), 3.2, 28.0);
 
     let fg_coc = smoothstep(focus_z - 0.5, focus_z - 3.6, lin_z) * 0.90;
-    let raw_bg = smoothstep(focus_z + 6.0, focus_z + 85.0, lin_z) * 0.34;
-    let bg_coc = select(raw_bg, 0.05, raw_z >= 0.9998);
+    let dist_scale = clamp(9.0 / max(focus_z, 3.2), 0.35, 1.15);
+    let bg_start = focus_z + 1.8 * max(focus_z / 8.6, 1.0);
+    let bg_optical = clamp((lin_z - bg_start) / max(lin_z, 1.0), 0.0, 1.0);
+    let raw_bg = smoothstep(0.0, 0.92, bg_optical) * 0.68 * dist_scale;
+    let bg_coc = select(raw_bg, min(0.42 * dist_scale, 0.46), raw_z >= 0.9998);
     let coc = max(fg_coc, bg_coc) * (1.0 - eye_mask);
 
     var scene_col = max(hdr.rgb, vec3<f32>(0.0));
     if (coc > 0.02) {
         let dims = vec2<f32>(textureDimensions(post_src));
         let texel = 1.0 / max(dims, vec2<f32>(1.0));
-        let rad = coc * 3.0;
-        var taps = array<vec2<f32>, 12>(
-            vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
-            vec2<f32>(0.707, 0.707), vec2<f32>(-0.707, 0.707), vec2<f32>(0.707, -0.707), vec2<f32>(-0.707, -0.707),
-            vec2<f32>(0.48, 0.22), vec2<f32>(-0.48, 0.22), vec2<f32>(0.22, -0.48), vec2<f32>(-0.22, -0.48),
-        );
+        let golden_angle = 2.39996323;
+        let rot = ign_jitter(frag.pos.xy) * 6.2831853;
+        let max_rad = coc * 8.5;
         var disc_acc = scene_col;
         var w_sum = 1.0;
-        for (var i: i32 = 0; i < 12; i = i + 1) {
-            let s_uv = clamp(frag.uv + taps[i] * texel * rad, vec2<f32>(0.0), vec2<f32>(1.0));
+        for (var i: i32 = 0; i < 16; i = i + 1) {
+            let fi = f32(i) + 0.5;
+            let r_tap = sqrt(fi / 16.0) * max_rad;
+            let ang = fi * golden_angle + rot;
+            let s_uv = clamp(frag.uv + vec2<f32>(cos(ang), sin(ang)) * texel * r_tap, vec2<f32>(0.0), vec2<f32>(1.0));
             let s_coord = clamp(vec2<i32>(s_uv * vec2<f32>(d_dims)), vec2<i32>(0, 0), max_c);
             let s_z = linearize_depth(textureLoad(tm_depth, s_coord, 0), z_near, z_far);
-            // Reject closer sharp/in-focus foreground edges bleeding onto blurred background pixels and vice versa.
-            let depth_ok = select(1.0, smoothstep(-1.2, 0.5, s_z - lin_z * 0.85), bg_coc > fg_coc);
-            let tap_w = mix(0.25, 1.0, depth_ok);
+            let depth_ok = select(1.0, smoothstep(focus_z + 0.5, bg_start + 0.6, s_z), bg_coc > fg_coc);
+            let tap_w = mix(0.02, 1.0, depth_ok);
             disc_acc += max(textureSampleLevel(post_src, post_samp, s_uv, 0.0).rgb, vec3<f32>(0.0)) * tap_w;
             w_sum += tap_w;
         }
         disc_acc /= w_sum;
-        let wide_blur = max(textureSampleLevel(tm_dof, post_samp, frag.uv, 0.0).rgb, vec3<f32>(0.0));
-        let bokeh_col = mix(disc_acc, wide_blur, smoothstep(0.32, 0.85, coc));
+        let d_uv0 = vec2<f32>(cos(rot), sin(rot)) * texel * 1.25;
+        let d_uv1 = vec2<f32>(-d_uv0.y, d_uv0.x);
+        let wide_blur = max((
+            textureSampleLevel(tm_dof, post_samp, clamp(frag.uv + d_uv0, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb +
+            textureSampleLevel(tm_dof, post_samp, clamp(frag.uv - d_uv0, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb +
+            textureSampleLevel(tm_dof, post_samp, clamp(frag.uv + d_uv1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb +
+            textureSampleLevel(tm_dof, post_samp, clamp(frag.uv - d_uv1, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb
+        ) * 0.25, vec3<f32>(0.0));
+        let bg_clean = w_sum / 17.0;
+        let wide_w = smoothstep(0.40, 0.88, coc) * select(1.0, smoothstep(0.65, 0.95, bg_clean), bg_coc > fg_coc);
+        let bokeh_col = mix(disc_acc, wide_blur, wide_w);
         scene_col = mix(scene_col, bokeh_col, clamp(coc * 1.12, 0.0, 1.0));
     }
 
