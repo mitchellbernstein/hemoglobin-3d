@@ -89,7 +89,7 @@ echo "==> Building macos-arm64 staticlib (SDK: ${BLOOD_MACOS_SDK})"
     --release \
     --emit staticlib \
     --emit-header "${EMITTED_HEADER}" \
-    "${MACOS_TARGET_ARGS[@]}" \
+    ${MACOS_TARGET_ARGS[@]+"${MACOS_TARGET_ARGS[@]}"} \
     -o "${MACOS_LIB}"
 
 # 2. Verify emitted C header matches generated/hemo.h verbatim.
