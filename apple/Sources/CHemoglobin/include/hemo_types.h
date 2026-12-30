@@ -1,5 +1,5 @@
-#ifndef CRIMSON_TYPES_H
-#define CRIMSON_TYPES_H
+#ifndef HEMO_TYPES_H
+#define HEMO_TYPES_H
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -176,9 +176,9 @@ _Static_assert(offsetof(EngineStats, encode_time_ns) == 44, "EngineStats.encode_
 #endif
 
 // Pipeline kind tags
-#define CRIMSON_PIPE_SKY 0u
-#define CRIMSON_PIPE_TERRAIN 1u
-#define CRIMSON_PIPE_GRASS_INSTANCED 2u
-#define CRIMSON_PIPE_CHARACTER_OPAQUE 3u
-#define CRIMSON_PIPE_CHARACTER_GLOW 4u
-#define CRIMSON_PIPE_DISTANT_HILLS 5u
+#define HEMO_PIPE_SKY 0u
+#define HEMO_PIPE_TERRAIN 1u
+#define HEMO_PIPE_GRASS_INSTANCED 2u
+#define HEMO_PIPE_CHARACTER_OPAQUE 3u
+#define HEMO_PIPE_CHARACTER_GLOW 4u
+#define HEMO_PIPE_DISTANT_HILLS 5u

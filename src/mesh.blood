@@ -8,7 +8,7 @@
 /// - `1.0`: glossy dark obsidian eye pupil (non-emissive)
 /// - `2.0`: crisp white eye specular catchlight
 /// - `3.0`: leafy sprout / accent tint
-namespace crimson
+namespace hemoglobin
 
 /// Shared terrain height function used by the terrain mesh, grass blades, wildflowers,
 /// and character ground contacts so nothing floats or sinks.

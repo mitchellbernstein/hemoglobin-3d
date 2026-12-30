@@ -3,7 +3,7 @@
 /// Every struct is `@repr(C)` and packed strictly in 16-byte-aligned blocks using `simd<f32, 4>`
 /// and 32-bit integer scalars so Blood, C, Swift, Metal, and WebGPU/WGSL agree on every byte
 /// offset and array stride with zero hidden padding.
-namespace crimson
+namespace hemoglobin
 
 /// Vertex layout stored in the unified engine vertex buffer (48 bytes).
 /// - `pos_u`: (x, y, z, u)

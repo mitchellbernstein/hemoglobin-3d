@@ -1,5 +1,5 @@
 /// Compiler-enforced zero-heap-allocation hot-path tests using `@budget(max_heap_allocs: 0)`.
-namespace crimson
+namespace hemoglobin
 
 @budget(max_heap_allocs: 0)
 priv fn hot_frame_loop(mut scene: Scene, mut fb: FrameBuffers) {

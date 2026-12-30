@@ -1,5 +1,5 @@
-/// Crimson3D CLI: offline rendering, avatar gallery generation, ABI codegen, and release benchmarks.
-namespace crimson
+/// Hemoglobin-3D CLI: offline rendering, avatar gallery generation, ABI codegen, and release benchmarks.
+namespace hemoglobin
 
 priv fn run_bench_tier(label: str, grass_count: u32, flower_count: u32, frames: u64) needs { std.sys.Clock, std.sys.Stdio } {
     let scene = scene_new(1280u32, 720u32, 2026u64, grass_count, flower_count)
@@ -95,7 +95,7 @@ pub fn main() -> u8 {
                     }
                 }
                 if ok {
-                    std.sys.Stdio.eprintln("codegen: wrote crimson_types.{h,metal,wgsl} to ${out_dir}")
+                    std.sys.Stdio.eprintln("codegen: wrote hemo_types.{h,metal,wgsl} to ${out_dir}")
                     0u8
                 } else {
                     1u8
@@ -198,14 +198,14 @@ pub fn main() -> u8 {
                 }
             }
             "bench" => {
-                std.sys.Stdio.eprintln("=== Crimson3D CPU Frame Benchmark (release, zero heap allocs/frame) ===")
+                std.sys.Stdio.eprintln("=== Hemoglobin-3D CPU Frame Benchmark (release, zero heap allocs/frame) ===")
                 run_bench_tier("12k meadow", 12000u32, 1800u32, 300u64)
                 run_bench_tier("50k dense ", 50000u32, 6000u32, 200u64)
                 run_bench_tier("100k stress", 100000u32, 12000u32, 120u64)
                 0u8
             }
             _ => {
-                std.sys.Stdio.eprintln("Usage: crimson <codegen|render|avatar-grid|bench> [options]")
+                std.sys.Stdio.eprintln("Usage: hemoglobin <codegen|render|avatar-grid|bench> [options]")
                 std.sys.Stdio.eprintln("  codegen [--out-dir generated]")
                 std.sys.Stdio.eprintln("  render [--out PATH] [--width W] [--height H] [--step N] [--time T]")
                 std.sys.Stdio.eprintln("  avatar-grid [--out PATH] [--width W] [--height H] [--seed S]")

@@ -1,5 +1,5 @@
 /// Tests for right-handed [0, 1] projections, frustum plane extraction, AABB culling, and screen anchors.
-namespace crimson
+namespace hemoglobin
 
 test "camera frustum accepts origin clearing and rejects far behind camera" {
     let scene = scene_new(1280u32, 720u32, 1u64, 64u32, 16u32)

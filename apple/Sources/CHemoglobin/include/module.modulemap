@@ -1,0 +1,5 @@
+module CHemoglobin {
+    header "hemo.h"
+    header "hemo_types.h"
+    export *
+}

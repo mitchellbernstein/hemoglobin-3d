@@ -1,5 +1,5 @@
 /// End-to-end GPU command encoding verification under Blood's `gpu.Gpu.Sim` layer.
-namespace crimson
+namespace hemoglobin
 
 priv fn run_sim_frame(scene: Scene, fb: FrameBuffers) -> (u32, bool) needs { gpu.Gpu, gpu.SimGpuTape } fails { gpu.Error } {
     let .Some(ring) = gpu.FrameRing.new(3u32, 4096u64) else {

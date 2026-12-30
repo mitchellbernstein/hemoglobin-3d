@@ -7,7 +7,7 @@ LDFLAGS ?= -lm -lpthread -ldl
 WASM_TARGET ?= wasm32-unknown-unknown
 BUILD_DIR := build
 
-.PHONY: all check test codegen staticlib c-host wasm render bench clean
+.PHONY: all check test codegen staticlib c-host wasm render bench mac-demo clean
 
 all: check test staticlib c-host wasm
 
@@ -22,16 +22,16 @@ codegen:
 
 staticlib:
 	@mkdir -p $(BUILD_DIR)
-	$(BLOOD) build --release --emit staticlib --emit-header generated/crimson.h -o $(BUILD_DIR)/libcrimson.a
+	$(BLOOD) build --release --emit staticlib --emit-header generated/hemo.h -o $(BUILD_DIR)/libhemoglobin.a
 
 c-host: staticlib
-	$(CC) $(CFLAGS) -Igenerated c-host/smoke_host.c $(BUILD_DIR)/libcrimson.a $(LDFLAGS) -o $(BUILD_DIR)/smoke_host
+	$(CC) $(CFLAGS) -Igenerated c-host/smoke_host.c $(BUILD_DIR)/libhemoglobin.a $(LDFLAGS) -o $(BUILD_DIR)/smoke_host
 	./$(BUILD_DIR)/smoke_host
 
 wasm:
 	@mkdir -p web
-	$(BLOOD) build --release --emit cdylib --target $(WASM_TARGET) -o web/crimson.wasm
-	@echo "web/crimson.wasm gzipped bytes: $$(gzip -c web/crimson.wasm | wc -c)"
+	$(BLOOD) build --release --emit cdylib --target $(WASM_TARGET) -o web/hemoglobin.wasm
+	@echo "web/hemoglobin.wasm gzipped bytes: $$(gzip -c web/hemoglobin.wasm | wc -c)"
 
 render:
 	@mkdir -p docs/assets
@@ -40,6 +40,9 @@ render:
 
 bench:
 	$(BLOOD) run --release -- bench
+
+mac-demo:
+	./scripts/run-mac-demo.sh
 
 clean:
 	rm -rf $(BUILD_DIR) tmp apple/.build apple/Frameworks

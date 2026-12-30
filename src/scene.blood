@@ -2,7 +2,7 @@
 /// and deterministic randomized glowing avatar system.
 ///
 /// All per-frame updates (`step`) execute strictly in place with zero heap allocations.
-namespace crimson
+namespace hemoglobin
 
 /// Spatial grid resolution for meadow frustum culling (8 x 8 = 64 tiles).
 pub const MEADOW_CHUNK_SIDE: u32 = 8u32
@@ -409,6 +409,23 @@ pub fn scene_randomize_avatars(mut s: Scene, seed: u64) {
         s.avatars[i].squash.v = 3.8f32
         motion.retarget(mut s.avatars[i].squash, 1.0f32)
     }
+}
+
+/// Update a single avatar slot in place with a chosen archetype and palette index (zero allocations).
+pub fn scene_set_avatar(mut s: Scene, idx: u32, archetype: u32, palette_idx: u32) {
+    let count = s.avatars.len()
+    if count == 0u64 { return }
+    let target = (idx % count.to_u32()).to_u64()
+    let (cr, cg, cb) = avatar_palette_color(palette_idx % 10u32)
+    s.avatars[target].archetype = archetype % 5u32
+    s.avatars[target].albedo_r = cr * 0.92f32
+    s.avatars[target].albedo_g = cg * 0.92f32
+    s.avatars[target].albedo_b = cb * 0.92f32
+    s.avatars[target].glow_r = cr
+    s.avatars[target].glow_g = cg
+    s.avatars[target].glow_b = cb
+    s.avatars[target].squash.v = 3.8f32
+    motion.retarget(mut s.avatars[target].squash, 1.0f32)
 }
 
 /// Build spatially bucketed meadow grass and wildflower instances across 8x8 chunks.

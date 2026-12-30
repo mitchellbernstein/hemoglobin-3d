@@ -3,7 +3,7 @@
 /// `FrameBuffers` pre-allocates all per-frame output vectors once at startup. Every call to
 /// `compile_frame` clears and refills those buffers in place, verified with
 /// `@budget(max_heap_allocs: 0)` in `src/tests/zero_alloc_tests.blood`.
-namespace crimson
+namespace hemoglobin
 
 /// Reusable per-frame staging buffers shared by the Metal, WebGPU, WebGL2, and software backends.
 pub struct FrameBuffers {
@@ -387,8 +387,8 @@ pub fn encode_gpu_frame(
 
     let pipe = gpu.Gpu.create_render_pipeline(
         shader,
-        "crimson_vs",
-        "crimson_fs",
+        "hemo_vs",
+        "hemo_fs",
         gpu.RenderPipelineDesc {
             color_format: .Rgba16Float,
             depth_format: .None,

@@ -158,7 +158,7 @@ static_assert(__builtin_offsetof(EngineStats, step_time_ns) == 40, "EngineStats.
 static_assert(__builtin_offsetof(EngineStats, encode_time_ns) == 44, "EngineStats.encode_time_ns: offset");
 
 // ============================================================================
-// Crimson3D Metal 3.x Shaders (compiled with safe math mode)
+// Hemoglobin-3D Metal 3.x Shaders (compiled with safe math mode)
 // ============================================================================
 
 struct PostParams {

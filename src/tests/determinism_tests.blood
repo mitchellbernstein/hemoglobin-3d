@@ -1,5 +1,5 @@
 /// Determinism, avatar randomizer, and software rasterizer PNG output tests.
-namespace crimson
+namespace hemoglobin
 
 test "identical seeds and timesteps yield identical frame state" {
     let s1 = scene_new(640u32, 360u32, 2026u64, 256u32, 32u32)

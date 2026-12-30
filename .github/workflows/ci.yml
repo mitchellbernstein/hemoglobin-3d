@@ -49,31 +49,31 @@ jobs:
       - name: Run release test suite
         run: blood test --release
 
-      - name: Check ABI codegen drift (excluding crimson.h)
+      - name: Check ABI codegen drift (excluding hemo.h)
         run: |
           rm -rf /tmp/cg
           blood run --release -- codegen --out-dir /tmp/cg
-          diff -ru --exclude=crimson.h generated/ /tmp/cg
+          diff -ru --exclude=hemo.h generated/ /tmp/cg
 
       - name: Build staticlib and run C11 smoke host
         run: |
           mkdir -p build
-          blood build --release --emit staticlib --emit-header build/crimson.h -o build/libcrimson.a
-          cc -std=c11 -O2 -Wall -Wextra -Werror -Igenerated c-host/smoke_host.c build/libcrimson.a -lm -lpthread -ldl -o build/smoke_host
+          blood build --release --emit staticlib --emit-header build/hemo.h -o build/libhemoglobin.a
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Igenerated c-host/smoke_host.c build/libhemoglobin.a -lm -lpthread -ldl -o build/smoke_host
           ./build/smoke_host
 
       - name: Build wasm32-unknown-unknown module
         run: |
           mkdir -p build
-          blood build --release --emit cdylib --target wasm32-unknown-unknown -o build/crimson.wasm
-          ls -lh build/crimson.wasm
-          echo "gzipped bytes: $(gzip -c build/crimson.wasm | wc -c)"
+          blood build --release --emit cdylib --target wasm32-unknown-unknown -o build/hemoglobin.wasm
+          ls -lh build/hemoglobin.wasm
+          echo "gzipped bytes: $(gzip -c build/hemoglobin.wasm | wc -c)"
 
       - name: Verify WASM exports in Node.js
         run: |
           node -e '
             const fs = require("fs");
-            const bytes = fs.readFileSync("build/crimson.wasm");
+            const bytes = fs.readFileSync("build/hemoglobin.wasm");
             const mod = new WebAssembly.Module(bytes);
             const imports = WebAssembly.Module.imports(mod);
             if (imports.length !== 0) {
@@ -84,32 +84,34 @@ jobs:
               "memory",
               "blood_alloc",
               "blood_free",
-              "crimson_create",
-              "crimson_destroy",
-              "crimson_resize",
-              "crimson_step",
-              "crimson_set_pointer",
-              "crimson_orbit_camera",
-              "crimson_set_onboarding_step",
-              "crimson_trigger_talk",
-              "crimson_randomize_avatars",
-              "crimson_vertex_count",
-              "crimson_copy_vertices",
-              "crimson_index_count",
-              "crimson_copy_indices",
-              "crimson_mesh_instance_count",
-              "crimson_copy_mesh_instances",
-              "crimson_grass_instance_count",
-              "crimson_copy_grass_instances",
-              "crimson_point_light_count",
-              "crimson_copy_point_lights",
-              "crimson_draw_command_count",
-              "crimson_copy_draw_commands",
-              "crimson_anchor_count",
-              "crimson_copy_anchors",
-              "crimson_copy_anchor_colors",
-              "crimson_copy_frame_uniforms",
-              "crimson_copy_stats",
+              "hemo_create",
+              "hemo_create_ex",
+              "hemo_destroy",
+              "hemo_resize",
+              "hemo_step",
+              "hemo_set_pointer",
+              "hemo_orbit_camera",
+              "hemo_set_onboarding_step",
+              "hemo_trigger_talk",
+              "hemo_randomize_avatars",
+              "hemo_set_avatar",
+              "hemo_vertex_count",
+              "hemo_copy_vertices",
+              "hemo_index_count",
+              "hemo_copy_indices",
+              "hemo_mesh_instance_count",
+              "hemo_copy_mesh_instances",
+              "hemo_grass_instance_count",
+              "hemo_copy_grass_instances",
+              "hemo_point_light_count",
+              "hemo_copy_point_lights",
+              "hemo_draw_command_count",
+              "hemo_copy_draw_commands",
+              "hemo_anchor_count",
+              "hemo_copy_anchors",
+              "hemo_copy_anchor_colors",
+              "hemo_copy_frame_uniforms",
+              "hemo_copy_stats",
             ];
             const missing = required.filter(name => !exports.has(name));
             if (missing.length > 0) {

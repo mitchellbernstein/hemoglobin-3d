@@ -1,5 +1,5 @@
 /// ABI byte-size, alignment, and C11/Metal/WGSL codegen verification tests.
-namespace crimson
+namespace hemoglobin
 
 test "all GPU ABI structs match exact 16-byte aligned sizes" {
     assert std.mem.size_of<Vertex3D>() == 48u64
@@ -20,7 +20,7 @@ test "all GPU ABI structs match exact 16-byte aligned sizes" {
 
 test "codegen emits valid non-empty C, Metal, and WGSL headers" {
     let c_hdr = emit_c_types_header()
-    assert c_hdr.contains("CRIMSON_TYPES_H")
+    assert c_hdr.contains("HEMO_TYPES_H")
     assert c_hdr.contains("FrameUniforms")
     assert c_hdr.contains("Vertex3D")
     assert c_hdr.contains("GrassInstance")

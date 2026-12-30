@@ -1,5 +1,0 @@
-module CCrimson {
-    header "crimson.h"
-    header "crimson_types.h"
-    export *
-}

@@ -2,7 +2,7 @@
 /// + ACES Filmic tone mapping + sRGB PNG export via `pkg/image`).
 ///
 /// Used both for offline visual verification and CI snapshot rendering without requiring a GPU.
-namespace crimson
+namespace hemoglobin
 
 /// Smoothstep helper.
 @inline

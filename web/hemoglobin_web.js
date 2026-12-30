@@ -1,5 +1,5 @@
-// Crimson3D WebGPU / WebGL2 Runtime & Blood WASM Bridge
-// Loads ./crimson.wasm (zero imports) and renders every frame strictly from Blood buffers.
+// Hemoglobin-3D WebGPU / WebGL2 Runtime & Blood WASM Bridge
+// Loads ./hemoglobin.wasm (zero imports) and renders every frame strictly from Blood buffers.
 
 const FLOAT_STRIDE_VERTEX = 12; // 48B
 const FLOAT_STRIDE_MESH_INST = 28; // 112B
@@ -41,14 +41,14 @@ async function estimateGzipBytes(rawBytes) {
             // Fall through to approximation
         }
     }
-    return 52240; // Verified gzipped size of web/crimson.wasm
+    return 52601; // Verified gzipped size of web/hemoglobin.wasm
 }
 
 /**
  * Wrapper around the zero-import Blood WebAssembly module.
  * Re-creates TypedArray views after every call that might grow linear memory.
  */
-class CrimsonWasm {
+class HemoglobinWasm {
     constructor(instance, rawBytes, gzipBytes) {
         this.instance = instance;
         this.ex = instance.exports;
@@ -71,7 +71,7 @@ class CrimsonWasm {
         }
     }
 
-    static async load(url = './crimson.wasm') {
+    static async load(url = './hemoglobin.wasm') {
         let rawBytes = null;
         let instance = null;
         try {
@@ -97,10 +97,10 @@ class CrimsonWasm {
                 instance = result.instance;
             }
         } catch (err) {
-            throw new Error(`Unable to load Crimson3D WASM module (${err.message})`);
+            throw new Error(`Unable to load Hemoglobin-3D WASM module (${err.message})`);
         }
         const gzipBytes = await estimateGzipBytes(rawBytes);
-        return new CrimsonWasm(instance, rawBytes.byteLength, gzipBytes);
+        return new HemoglobinWasm(instance, rawBytes.byteLength, gzipBytes);
     }
 
     ensureScratch(key, bytes) {
@@ -123,64 +123,85 @@ class CrimsonWasm {
 
     create(width, height, seed = 42n) {
         if (this.handle !== 0n) {
-            this.ex.crimson_destroy(this.handle);
+            this.ex.hemo_destroy(this.handle);
         }
-        this.handle = this.ex.crimson_create(width >>> 0, height >>> 0, BigInt(seed));
+        this.handle = this.ex.hemo_create(width >>> 0, height >>> 0, BigInt(seed));
         if (this.handle === 0n) {
-            throw new Error('crimson_create returned a null handle');
+            throw new Error('hemo_create returned a null handle');
+        }
+    }
+
+    createEx(width, height, seed, grassCount, flowerCount) {
+        if (this.handle !== 0n) {
+            this.ex.hemo_destroy(this.handle);
+        }
+        this.handle = this.ex.hemo_create_ex(
+            width >>> 0,
+            height >>> 0,
+            BigInt(seed),
+            grassCount >>> 0,
+            flowerCount >>> 0,
+        );
+        if (this.handle === 0n) {
+            throw new Error('hemo_create_ex returned a null handle');
         }
     }
 
     resize(width, height) {
         if (this.handle === 0n) return;
-        this.ex.crimson_resize(this.handle, Math.max(1, width >>> 0), Math.max(1, height >>> 0));
+        this.ex.hemo_resize(this.handle, Math.max(1, width >>> 0), Math.max(1, height >>> 0));
     }
 
     step(dt) {
         if (this.handle === 0n) return;
         const t0 = performance.now();
-        this.ex.crimson_step(this.handle, dt);
+        this.ex.hemo_step(this.handle, dt);
         this.lastStepMs = performance.now() - t0;
     }
 
     setPointer(nx, ny, down = 0) {
         if (this.handle === 0n) return;
-        this.ex.crimson_set_pointer(this.handle, nx, ny, down ? 1 : 0);
+        this.ex.hemo_set_pointer(this.handle, nx, ny, down ? 1 : 0);
     }
 
     orbitCamera(dx, dy, zoom) {
         if (this.handle === 0n) return;
-        this.ex.crimson_orbit_camera(this.handle, dx, dy, zoom);
+        this.ex.hemo_orbit_camera(this.handle, dx, dy, zoom);
     }
 
     setOnboardingStep(step) {
         if (this.handle === 0n) return;
-        this.ex.crimson_set_onboarding_step(this.handle, step >>> 0);
+        this.ex.hemo_set_onboarding_step(this.handle, step >>> 0);
     }
 
     triggerTalk(characterIdx) {
         if (this.handle === 0n) return;
-        this.ex.crimson_trigger_talk(this.handle, characterIdx >>> 0);
+        this.ex.hemo_trigger_talk(this.handle, characterIdx >>> 0);
     }
 
     randomizeAvatars(seed) {
         if (this.handle === 0n) return;
-        this.ex.crimson_randomize_avatars(this.handle, BigInt(seed));
+        this.ex.hemo_randomize_avatars(this.handle, BigInt(seed));
+    }
+
+    setAvatar(idx, archetype, paletteIdx) {
+        if (this.handle === 0n) return;
+        this.ex.hemo_set_avatar(this.handle, idx >>> 0, archetype >>> 0, paletteIdx >>> 0);
     }
 
     readGeometry() {
-        const vCount = this.ex.crimson_vertex_count(this.handle);
-        const iCount = this.ex.crimson_index_count(this.handle);
+        const vCount = this.ex.hemo_vertex_count(this.handle);
+        const iCount = this.ex.hemo_index_count(this.handle);
         const vFloats = vCount * FLOAT_STRIDE_VERTEX;
         const vBytes = vFloats * 4;
         const iBytes = iCount * 4;
 
         const vPtr = this.ensureScratch('vertices_init', vBytes);
-        this.ex.crimson_copy_vertices(this.handle, vPtr, vFloats);
+        this.ex.hemo_copy_vertices(this.handle, vPtr, vFloats);
         const vertices = new Float32Array(this.ex.memory.buffer, vPtr, vFloats).slice();
 
         const iPtr = this.ensureScratch('indices_init', iBytes);
-        this.ex.crimson_copy_indices(this.handle, iPtr, iCount);
+        this.ex.hemo_copy_indices(this.handle, iPtr, iCount);
         const indices = new Uint32Array(this.ex.memory.buffer, iPtr, iCount).slice();
 
         this.ex.blood_free(vPtr, this.scratch.get('vertices_init').bytes);
@@ -196,15 +217,15 @@ class CrimsonWasm {
 
         // 1. FrameUniforms (64 floats = 256B)
         const uPtr = this.ensureScratch('uniforms', FLOAT_STRIDE_UNIFORMS * 4);
-        this.ex.crimson_copy_frame_uniforms(h, uPtr, FLOAT_STRIDE_UNIFORMS);
+        this.ex.hemo_copy_frame_uniforms(h, uPtr, FLOAT_STRIDE_UNIFORMS);
         this.frameUniforms.set(new Float32Array(this.ex.memory.buffer, uPtr, FLOAT_STRIDE_UNIFORMS));
 
         // 2. Mesh instances (28 floats = 112B each)
-        const mCount = this.ex.crimson_mesh_instance_count(h);
+        const mCount = this.ex.hemo_mesh_instance_count(h);
         const mFloats = mCount * FLOAT_STRIDE_MESH_INST;
         if (mCount > 0) {
             const mPtr = this.ensureScratch('mesh_inst', mFloats * 4);
-            this.ex.crimson_copy_mesh_instances(h, mPtr, mFloats);
+            this.ex.hemo_copy_mesh_instances(h, mPtr, mFloats);
             if (this.meshInstances.length < mFloats) {
                 this.meshInstances = new Float32Array(Math.ceil(mFloats * 1.25));
             }
@@ -212,11 +233,11 @@ class CrimsonWasm {
         }
 
         // 3. Grass & wildflower instances (8 floats = 32B each)
-        const gCount = this.ex.crimson_grass_instance_count(h);
+        const gCount = this.ex.hemo_grass_instance_count(h);
         const gFloats = gCount * FLOAT_STRIDE_GRASS_INST;
         if (gCount > 0) {
             const gPtr = this.ensureScratch('grass_inst', gFloats * 4);
-            this.ex.crimson_copy_grass_instances(h, gPtr, gFloats);
+            this.ex.hemo_copy_grass_instances(h, gPtr, gFloats);
             if (this.grassInstances.length < gFloats) {
                 this.grassInstances = new Float32Array(Math.ceil(gFloats * 1.25));
             }
@@ -224,11 +245,11 @@ class CrimsonWasm {
         }
 
         // 4. Point lights (8 floats = 32B each)
-        const lCount = this.ex.crimson_point_light_count(h);
+        const lCount = this.ex.hemo_point_light_count(h);
         const lFloats = lCount * FLOAT_STRIDE_POINT_LIGHT;
         if (lCount > 0) {
             const lPtr = this.ensureScratch('lights', lFloats * 4);
-            this.ex.crimson_copy_point_lights(h, lPtr, lFloats);
+            this.ex.hemo_copy_point_lights(h, lPtr, lFloats);
             if (this.pointLights.length < lFloats) {
                 this.pointLights = new Float32Array(Math.max(lFloats, MAX_POINT_LIGHTS_GL * 8));
             }
@@ -236,11 +257,11 @@ class CrimsonWasm {
         }
 
         // 5. Draw commands (8 u32 = 32B each)
-        const dCount = this.ex.crimson_draw_command_count(h);
+        const dCount = this.ex.hemo_draw_command_count(h);
         const dWords = dCount * U32_STRIDE_DRAW_CMD;
         if (dCount > 0) {
             const dPtr = this.ensureScratch('draws', dWords * 4);
-            this.ex.crimson_copy_draw_commands(h, dPtr, dWords);
+            this.ex.hemo_copy_draw_commands(h, dPtr, dWords);
             if (this.drawCmds.length < dWords) {
                 this.drawCmds = new Uint32Array(Math.ceil(dWords * 1.5));
             }
@@ -248,13 +269,13 @@ class CrimsonWasm {
         }
 
         // 6. Screen anchors + packed RGBA colors
-        const aCount = this.ex.crimson_anchor_count(h);
+        const aCount = this.ex.hemo_anchor_count(h);
         const aFloats = aCount * FLOAT_STRIDE_ANCHOR;
         if (aCount > 0) {
             const aPtr = this.ensureScratch('anchors', aFloats * 4);
             const cPtr = this.ensureScratch('anchor_colors', aCount * 4);
-            this.ex.crimson_copy_anchors(h, aPtr, aFloats);
-            this.ex.crimson_copy_anchor_colors(h, cPtr, aCount);
+            this.ex.hemo_copy_anchors(h, aPtr, aFloats);
+            this.ex.hemo_copy_anchor_colors(h, cPtr, aCount);
             if (this.anchorFloats.length < aFloats) {
                 this.anchorFloats = new Float32Array(aFloats);
             }
@@ -267,7 +288,7 @@ class CrimsonWasm {
 
         // 7. Stats (12 u32 = 48B)
         const sPtr = this.ensureScratch('stats', U32_STRIDE_STATS * 4);
-        this.ex.crimson_copy_stats(h, sPtr, U32_STRIDE_STATS);
+        this.ex.hemo_copy_stats(h, sPtr, U32_STRIDE_STATS);
         this.statsBuf.set(new Uint32Array(this.ex.memory.buffer, sPtr, U32_STRIDE_STATS));
 
         const anchors = [];
@@ -340,7 +361,7 @@ class CrimsonWasm {
         }
         this.scratch.clear();
         if (this.handle !== 0n) {
-            this.ex.crimson_destroy(this.handle);
+            this.ex.hemo_destroy(this.handle);
             this.handle = 0n;
         }
     }
@@ -383,7 +404,7 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
         throw new Error(`Failed to fetch ${shaderUrl} (HTTP ${shaderResp.status})`);
     }
     const wgslCode = await shaderResp.text();
-    const shaderModule = device.createShaderModule({ label: 'crimson_wgsl', code: wgslCode });
+    const shaderModule = device.createShaderModule({ label: 'hemo_wgsl', code: wgslCode });
 
     if (typeof shaderModule.getCompilationInfo === 'function') {
         const info = await shaderModule.getCompilationInfo();
@@ -500,14 +521,14 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
 
     // Static unified geometry buffers
     const vertexBuffer = device.createBuffer({
-        label: 'crimson_vb',
+        label: 'hemo_vb',
         size: Math.max(geometry.vertices.byteLength, 48),
         usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
     });
     device.queue.writeBuffer(vertexBuffer, 0, geometry.vertices);
 
     const indexBuffer = device.createBuffer({
-        label: 'crimson_ib',
+        label: 'hemo_ib',
         size: Math.max(geometry.indices.byteLength, 16),
         usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
     });
@@ -1738,7 +1759,7 @@ function createWebGL2Renderer(canvas, geometry) {
 // Public Entry Point
 // ============================================================================
 
-export async function mountCrimsonDemo(canvas, callbacks = {}) {
+export async function mountHemoglobinDemo(canvas, callbacks = {}) {
     const {
         onReady = () => {},
         onFrame = () => {},
@@ -1747,7 +1768,7 @@ export async function mountCrimsonDemo(canvas, callbacks = {}) {
         onAvatarTalk = () => {},
         onRandomize = () => {},
         onError = () => {},
-        wasmUrl = './crimson.wasm',
+        wasmUrl = './hemoglobin.wasm',
         shaderUrl = './shaders.wgsl',
     } = callbacks;
 
@@ -1758,7 +1779,7 @@ export async function mountCrimsonDemo(canvas, callbacks = {}) {
     let currentStep = 0;
 
     try {
-        wasm = await CrimsonWasm.load(wasmUrl);
+        wasm = await HemoglobinWasm.load(wasmUrl);
     } catch (err) {
         onError(err.message);
         throw err;
@@ -1946,6 +1967,40 @@ export async function mountCrimsonDemo(canvas, callbacks = {}) {
         return chosen;
     };
 
+    let currentSeed = 42n;
+    let currentGrass = 12000;
+    let currentFlowers = 1800;
+
+    const setAvatar = (idx, archetype, paletteIdx) => {
+        wasm.setAvatar(idx, archetype, paletteIdx);
+        wasm.triggerTalk(idx);
+    };
+
+    const setDensity = (grassCount, flowerCount) => {
+        const { w, h } = getCssSize();
+        currentGrass = grassCount >>> 0;
+        currentFlowers = flowerCount >>> 0;
+        wasm.createEx(w, h, currentSeed, currentGrass, currentFlowers);
+        wasm.setOnboardingStep(currentStep);
+        // Settle immediately so camera and anchors stay crisp after recreating the scene.
+        for (let i = 0; i < 4; i++) wasm.step(0.016);
+        latestFrame = wasm.readFrame();
+        renderer.render(latestFrame);
+        onFrame({
+            anchors: latestFrame.anchors,
+            step: currentStep,
+            timeSec: latestFrame.uniforms[35],
+        });
+        onStats({
+            ...latestFrame.stats,
+            fps: fpsSmooth,
+            backend: renderer.backend,
+            backendLabel: renderer.label,
+            wasmRawBytes: wasm.rawBytes,
+            wasmGzipBytes: wasm.gzipBytes,
+        });
+    };
+
     const tick = (now) => {
         if (disposed) return;
         const dtRaw = (now - lastTime) * 0.001;
@@ -1985,6 +2040,8 @@ export async function mountCrimsonDemo(canvas, callbacks = {}) {
         get wasmBytes() { return wasm.rawBytes; },
         get wasmGzipBytes() { return wasm.gzipBytes; },
         get step() { return currentStep; },
+        get grassCount() { return currentGrass; },
+        get flowerCount() { return currentFlowers; },
         get stats() {
             return latestFrame
                 ? { ...latestFrame.stats, fps: Math.round(fpsSmooth * 10) / 10, backend: renderer.backend }
@@ -1995,11 +2052,13 @@ export async function mountCrimsonDemo(canvas, callbacks = {}) {
         },
         setStep,
         randomize,
+        setAvatar,
+        setDensity,
         triggerTalk,
         orbit: (dx, dy, zoom = 0) => wasm.orbitCamera(dx, dy, zoom),
         getCanvasSize: () => ({ css: getCssSize(), backing: { w: canvas.width, h: canvas.height } }),
     };
-    window.__crimsonDebug = debugHandle;
+    window.__hemoDebug = debugHandle;
 
     // Render one immediate frame before signaling ready
     wasm.step(0.016);
@@ -2039,8 +2098,8 @@ export async function mountCrimsonDemo(canvas, callbacks = {}) {
         canvas.removeEventListener('wheel', onWheel);
         renderer.destroy();
         wasm.destroy();
-        if (window.__crimsonDebug === debugHandle) {
-            delete window.__crimsonDebug;
+        if (window.__hemoDebug === debugHandle) {
+            delete window.__hemoDebug;
         }
     };
 
@@ -2049,6 +2108,8 @@ export async function mountCrimsonDemo(canvas, callbacks = {}) {
         backendLabel: renderer.label,
         setStep,
         randomize,
+        setAvatar,
+        setDensity,
         triggerTalk,
         orbit: debugHandle.orbit,
         destroy,

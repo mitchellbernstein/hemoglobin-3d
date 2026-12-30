@@ -4,12 +4,12 @@ import MetalKit
 import QuartzCore
 import Combine
 
-/// Triple-buffered Metal 3.x renderer driving Crimson3D (`CrimsonEngine`) with zero
+/// Triple-buffered Metal 3.x renderer driving Hemoglobin-3D (`HemoglobinEngine`) with zero
 /// per-frame Swift heap allocations on the hot render path.
 @MainActor
-public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableObject {
+public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, ObservableObject {
     private static let maxFramesInFlight = 3
-    private static let drawCommandStrideU32 = CrimsonEngine.drawCommandU32Stride
+    private static let drawCommandStrideU32 = HemoglobinEngine.drawCommandU32Stride
 
     // MARK: - Published UI State
 
@@ -20,7 +20,7 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
 
     // MARK: - Engine & GPU Core
 
-    public let engine: CrimsonEngine?
+    public let engine: HemoglobinEngine?
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let inFlightSemaphore = DispatchSemaphore(value: maxFramesInFlight)
@@ -111,64 +111,64 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         // Allocate reusable unmanaged scratch buffers.
         self.drawCommandScratch = .allocate(capacity: 64 * Self.drawCommandStrideU32)
         self.drawCommandScratch.initialize(repeating: 0, count: 64 * Self.drawCommandStrideU32)
-        self.statsScratch = .allocate(capacity: CrimsonEngine.statsU32Count)
-        self.statsScratch.initialize(repeating: 0, count: CrimsonEngine.statsU32Count)
-        self.anchorFloatScratch = .allocate(capacity: 16 * CrimsonEngine.anchorFloatStride)
-        self.anchorFloatScratch.initialize(repeating: 0, count: 16 * CrimsonEngine.anchorFloatStride)
+        self.statsScratch = .allocate(capacity: HemoglobinEngine.statsU32Count)
+        self.statsScratch.initialize(repeating: 0, count: HemoglobinEngine.statsU32Count)
+        self.anchorFloatScratch = .allocate(capacity: 16 * HemoglobinEngine.anchorFloatStride)
+        self.anchorFloatScratch.initialize(repeating: 0, count: 16 * HemoglobinEngine.anchorFloatStride)
         self.anchorColorScratch = .allocate(capacity: 16)
         self.anchorColorScratch.initialize(repeating: 0, count: 16)
         self.anchorStaging.reserveCapacity(16)
 
-        // Load compiled metallib if present (Xcode builds), or compile CrimsonShaders.metal
+        // Load compiled metallib if present (Xcode builds), or compile HemoglobinShaders.metal
         // with safe math mode for CLI `swift build`.
         let library: MTLLibrary
         do {
             library = try Self.loadShaderLibrary(device: device)
         } catch {
-            NSLog("[CrimsonMetalRenderer] Failed to load MSL library: %@", error.localizedDescription)
+            NSLog("[HemoglobinMetalRenderer] Failed to load MSL library: %@", error.localizedDescription)
             return nil
         }
 
         // Build all render pipeline states & depth stencil states up front.
         do {
             skyPipeline = try Self.makeScenePipeline(
-                device: device, library: library, label: "Crimson.Sky",
+                device: device, library: library, label: "Hemoglobin.Sky",
                 vertexName: "sky_vs", fragmentName: "sky_fs"
             )
             hillsPipeline = try Self.makeScenePipeline(
-                device: device, library: library, label: "Crimson.Hills",
+                device: device, library: library, label: "Hemoglobin.Hills",
                 vertexName: "hills_vs", fragmentName: "hills_fs"
             )
             terrainPipeline = try Self.makeScenePipeline(
-                device: device, library: library, label: "Crimson.Terrain",
+                device: device, library: library, label: "Hemoglobin.Terrain",
                 vertexName: "terrain_vs", fragmentName: "terrain_fs"
             )
             grassPipeline = try Self.makeScenePipeline(
-                device: device, library: library, label: "Crimson.Grass",
+                device: device, library: library, label: "Hemoglobin.Grass",
                 vertexName: "grass_vs", fragmentName: "grass_fs"
             )
             flowerPipeline = try Self.makeScenePipeline(
-                device: device, library: library, label: "Crimson.Flower",
+                device: device, library: library, label: "Hemoglobin.Flower",
                 vertexName: "flower_vs", fragmentName: "flower_fs"
             )
             characterPipeline = try Self.makeScenePipeline(
-                device: device, library: library, label: "Crimson.Character",
+                device: device, library: library, label: "Hemoglobin.Character",
                 vertexName: "character_vs", fragmentName: "character_fs"
             )
             bloomDownsamplePipeline = try Self.makePostPipeline(
-                device: device, library: library, label: "Crimson.BloomDownsample",
+                device: device, library: library, label: "Hemoglobin.BloomDownsample",
                 fragmentName: "bloom_downsample_fs", colorFormat: .rgba16Float
             )
             bloomBlurPipeline = try Self.makePostPipeline(
-                device: device, library: library, label: "Crimson.BloomBlur",
+                device: device, library: library, label: "Hemoglobin.BloomBlur",
                 fragmentName: "bloom_blur_fs", colorFormat: .rgba16Float
             )
             compositePipeline = try Self.makePostPipeline(
-                device: device, library: library, label: "Crimson.Composite",
+                device: device, library: library, label: "Hemoglobin.Composite",
                 fragmentName: "tonemap_composite_fs", colorFormat: mtkView.colorPixelFormat
             )
         } catch {
-            NSLog("[CrimsonMetalRenderer] Pipeline creation failed: %@", error.localizedDescription)
+            NSLog("[HemoglobinMetalRenderer] Pipeline creation failed: %@", error.localizedDescription)
             return nil
         }
 
@@ -187,13 +187,13 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         // Initialize the Blood core engine.
         let initialW = max(UInt32(mtkView.drawableSize.width), 1040)
         let initialH = max(UInt32(mtkView.drawableSize.height), 660)
-        var createdEngine: CrimsonEngine?
+        var createdEngine: HemoglobinEngine?
         var initErr: String?
         do {
-            createdEngine = try CrimsonEngine(width: initialW, height: initialH, seed: seed)
+            createdEngine = try HemoglobinEngine(width: initialW, height: initialH, seed: seed)
         } catch {
             initErr = error.localizedDescription
-            NSLog("[CrimsonMetalRenderer] %@", error.localizedDescription)
+            NSLog("[HemoglobinMetalRenderer] %@", error.localizedDescription)
         }
         self.engine = createdEngine
         self.initializationError = initErr
@@ -244,6 +244,29 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         engine?.randomizeAvatars(seed: seedCounter)
     }
 
+    public func setAvatar(index: UInt32, archetype: UInt32, paletteIndex: UInt32) {
+        engine?.setAvatar(index: index, archetype: archetype, paletteIndex: paletteIndex)
+    }
+
+    public func setDensity(grass: UInt32, flowers: UInt32) {
+        guard let engine else { return }
+        do {
+            try engine.recreate(grassCount: grass, flowerCount: flowers, seed: seedCounter)
+            engine.setOnboardingStep(onboardingStep)
+            let neededGrass = Int(grass) + Int(flowers) + 256
+            if let firstSlot = ringSlots.first, neededGrass > firstSlot.grassCapacity {
+                allocateRingSlots(
+                    meshCapacity: max(engine.meshInstanceCount + 16, firstSlot.meshCapacity),
+                    grassCapacity: neededGrass,
+                    lightCapacity: max(engine.pointLightCount + 8, firstSlot.lightCapacity)
+                )
+            }
+        } catch {
+            initializationError = error.localizedDescription
+            NSLog("[HemoglobinMetalRenderer] setDensity failed: %@", error.localizedDescription)
+        }
+    }
+
     /// Hit-test the closest visible projected avatar anchor in normalized view coordinates `[0, 1]`.
     public func hitTestAvatar(normalizedX: Double, normalizedY: Double, maxRadius: Double = 0.14) -> UInt32? {
         var bestID: UInt32?
@@ -263,24 +286,24 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
 
     // MARK: - Static Geometry & Ring Allocation
 
-    private func uploadStaticGeometry(from engine: CrimsonEngine) {
+    private func uploadStaticGeometry(from engine: HemoglobinEngine) {
         let vCount = engine.vertexCount
         let iCount = engine.indexCount
         guard vCount > 0, iCount > 0 else { return }
 
-        let vFloatCount = vCount * CrimsonEngine.vertexFloatStride
+        let vFloatCount = vCount * HemoglobinEngine.vertexFloatStride
         let vByteLength = vFloatCount * MemoryLayout<Float>.stride
         let iByteLength = iCount * MemoryLayout<UInt32>.stride
 
         if let vb = device.makeBuffer(length: vByteLength, options: .storageModeShared) {
-            vb.label = "Crimson.UnifiedVertices"
+            vb.label = "Hemoglobin.UnifiedVertices"
             let dst = vb.contents().assumingMemoryBound(to: Float.self)
             engine.copyVertices(into: dst, floatCapacity: vFloatCount)
             vertexBuffer = vb
         }
 
         if let ib = device.makeBuffer(length: iByteLength, options: .storageModeShared) {
-            ib.label = "Crimson.UnifiedIndices"
+            ib.label = "Hemoglobin.UnifiedIndices"
             let dst = ib.contents().assumingMemoryBound(to: UInt32.self)
             engine.copyIndices(into: dst, countCapacity: iCount)
             indexBuffer = ib
@@ -292,10 +315,10 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         ringSlots.reserveCapacity(Self.maxFramesInFlight)
 
         for idx in 0..<Self.maxFramesInFlight {
-            let uniformLen = CrimsonEngine.frameUniformFloatCount * MemoryLayout<Float>.stride
-            let meshLen = meshCapacity * CrimsonEngine.meshInstanceFloatStride * MemoryLayout<Float>.stride
-            let grassLen = grassCapacity * CrimsonEngine.grassInstanceFloatStride * MemoryLayout<Float>.stride
-            let lightLen = lightCapacity * CrimsonEngine.pointLightFloatStride * MemoryLayout<Float>.stride
+            let uniformLen = HemoglobinEngine.frameUniformFloatCount * MemoryLayout<Float>.stride
+            let meshLen = meshCapacity * HemoglobinEngine.meshInstanceFloatStride * MemoryLayout<Float>.stride
+            let grassLen = grassCapacity * HemoglobinEngine.grassInstanceFloatStride * MemoryLayout<Float>.stride
+            let lightLen = lightCapacity * HemoglobinEngine.pointLightFloatStride * MemoryLayout<Float>.stride
 
             guard let uBuf = device.makeBuffer(length: uniformLen, options: .storageModeShared),
                   let mBuf = device.makeBuffer(length: meshLen, options: .storageModeShared),
@@ -304,10 +327,10 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
                 fatalError("Failed to allocate triple-buffered Metal ring buffers")
             }
 
-            uBuf.label = "Crimson.Uniforms[\(idx)]"
-            mBuf.label = "Crimson.MeshInstances[\(idx)]"
-            gBuf.label = "Crimson.GrassInstances[\(idx)]"
-            lBuf.label = "Crimson.PointLights[\(idx)]"
+            uBuf.label = "Hemoglobin.Uniforms[\(idx)]"
+            mBuf.label = "Hemoglobin.MeshInstances[\(idx)]"
+            gBuf.label = "Hemoglobin.GrassInstances[\(idx)]"
+            lBuf.label = "Hemoglobin.PointLights[\(idx)]"
 
             ringSlots.append(FrameRingSlot(
                 uniformBuffer: uBuf,
@@ -325,27 +348,27 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         var slot = ringSlots[slotIndex]
         if meshCount > slot.meshCapacity {
             let cap = max(meshCount * 2, 32)
-            let len = cap * CrimsonEngine.meshInstanceFloatStride * MemoryLayout<Float>.stride
+            let len = cap * HemoglobinEngine.meshInstanceFloatStride * MemoryLayout<Float>.stride
             if let buf = device.makeBuffer(length: len, options: .storageModeShared) {
-                buf.label = "Crimson.MeshInstances[\(slotIndex)]"
+                buf.label = "Hemoglobin.MeshInstances[\(slotIndex)]"
                 slot.meshInstanceBuffer = buf
                 slot.meshCapacity = cap
             }
         }
         if grassCount > slot.grassCapacity {
             let cap = max(grassCount * 2, 16_384)
-            let len = cap * CrimsonEngine.grassInstanceFloatStride * MemoryLayout<Float>.stride
+            let len = cap * HemoglobinEngine.grassInstanceFloatStride * MemoryLayout<Float>.stride
             if let buf = device.makeBuffer(length: len, options: .storageModeShared) {
-                buf.label = "Crimson.GrassInstances[\(slotIndex)]"
+                buf.label = "Hemoglobin.GrassInstances[\(slotIndex)]"
                 slot.grassInstanceBuffer = buf
                 slot.grassCapacity = cap
             }
         }
         if lightCount > slot.lightCapacity {
             let cap = max(lightCount * 2, 16)
-            let len = cap * CrimsonEngine.pointLightFloatStride * MemoryLayout<Float>.stride
+            let len = cap * HemoglobinEngine.pointLightFloatStride * MemoryLayout<Float>.stride
             if let buf = device.makeBuffer(length: len, options: .storageModeShared) {
-                buf.label = "Crimson.PointLights[\(slotIndex)]"
+                buf.label = "Hemoglobin.PointLights[\(slotIndex)]"
                 slot.pointLightBuffer = buf
                 slot.lightCapacity = cap
             }
@@ -371,10 +394,10 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         colorDesc.storageMode = .private
 
         hdrColorTexture = device.makeTexture(descriptor: colorDesc)
-        hdrColorTexture?.label = "Crimson.HDRColor"
+        hdrColorTexture?.label = "Hemoglobin.HDRColor"
 
         hdrEmissiveTexture = device.makeTexture(descriptor: colorDesc)
-        hdrEmissiveTexture?.label = "Crimson.HDREmissiveEyeMask"
+        hdrEmissiveTexture?.label = "Hemoglobin.HDREmissiveEyeMask"
 
         let depthDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .depth32Float,
@@ -385,7 +408,7 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         depthDesc.usage = .renderTarget
         depthDesc.storageMode = .private
         depthTexture = device.makeTexture(descriptor: depthDesc)
-        depthTexture?.label = "Crimson.Depth32F"
+        depthTexture?.label = "Hemoglobin.Depth32F"
 
         let hw = max(w / 2, 1)
         let hh = max(h / 2, 1)
@@ -399,9 +422,9 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         bloomDesc.storageMode = .private
 
         bloomTextureA = device.makeTexture(descriptor: bloomDesc)
-        bloomTextureA?.label = "Crimson.BloomA"
+        bloomTextureA?.label = "Hemoglobin.BloomA"
         bloomTextureB = device.makeTexture(descriptor: bloomDesc)
-        bloomTextureB?.label = "Crimson.BloomB"
+        bloomTextureB?.label = "Hemoglobin.BloomB"
     }
 
     // MARK: - MTKViewDelegate
@@ -443,7 +466,7 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         commandBuffer.addCompletedHandler { _ in
             semaphore.signal()
         }
-        commandBuffer.label = "Crimson.Frame"
+        commandBuffer.label = "Hemoglobin.Frame"
 
         let slotIdx = frameSlotIndex
         frameSlotIndex = (frameSlotIndex + 1) % Self.maxFramesInFlight
@@ -469,24 +492,24 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         // Zero-copy write directly into triple-buffered MTLBuffer.contents().
         engine.copyFrameUniforms(
             into: slot.uniformBuffer.contents().assumingMemoryBound(to: Float.self),
-            floatCapacity: CrimsonEngine.frameUniformFloatCount
+            floatCapacity: HemoglobinEngine.frameUniformFloatCount
         )
         if meshCount > 0 {
             engine.copyMeshInstances(
                 into: slot.meshInstanceBuffer.contents().assumingMemoryBound(to: Float.self),
-                floatCapacity: slot.meshCapacity * CrimsonEngine.meshInstanceFloatStride
+                floatCapacity: slot.meshCapacity * HemoglobinEngine.meshInstanceFloatStride
             )
         }
         if grassCount > 0 {
             engine.copyGrassInstances(
                 into: slot.grassInstanceBuffer.contents().assumingMemoryBound(to: Float.self),
-                floatCapacity: slot.grassCapacity * CrimsonEngine.grassInstanceFloatStride
+                floatCapacity: slot.grassCapacity * HemoglobinEngine.grassInstanceFloatStride
             )
         }
         if lightCount > 0 {
             engine.copyPointLights(
                 into: slot.pointLightBuffer.contents().assumingMemoryBound(to: Float.self),
-                floatCapacity: slot.lightCapacity * CrimsonEngine.pointLightFloatStride
+                floatCapacity: slot.lightCapacity * HemoglobinEngine.pointLightFloatStride
             )
         }
 
@@ -540,7 +563,7 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
             anchorFloatScratch.deallocate()
             anchorColorScratch.deallocate()
             anchorCapacity = max(neededAnchors * 2, 16)
-            anchorFloatScratch = .allocate(capacity: anchorCapacity * CrimsonEngine.anchorFloatStride)
+            anchorFloatScratch = .allocate(capacity: anchorCapacity * HemoglobinEngine.anchorFloatStride)
             anchorColorScratch = .allocate(capacity: anchorCapacity)
         }
         engine.readProjectedAnchors(
@@ -593,7 +616,7 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         passDesc.depthAttachment.storeAction = .dontCare
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDesc) else { return }
-        encoder.label = "Crimson.SceneMRT"
+        encoder.label = "Hemoglobin.SceneMRT"
         encoder.setCullMode(.none) // Handles mixed CW/CCW procedural character meshes & two-sided hills/grass cleanly.
 
         encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
@@ -613,7 +636,7 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
             let instanceCount = Int(drawCommandScratch[base + 5])
             let baseVertex = Int(Int32(bitPattern: drawCommandScratch[base + 6]))
 
-            guard let kind = CrimsonPipelineKind(rawValue: pipelineRaw), instanceCount > 0 else {
+            guard let kind = HemoglobinPipelineKind(rawValue: pipelineRaw), instanceCount > 0 else {
                 continue
             }
 
@@ -707,7 +730,7 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
             desc.colorAttachments[0].loadAction = .dontCare
             desc.colorAttachments[0].storeAction = .store
             if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: desc) {
-                encoder.label = "Crimson.BloomDownsample"
+                encoder.label = "Hemoglobin.BloomDownsample"
                 encoder.setRenderPipelineState(bloomDownsamplePipeline)
                 encoder.setFragmentTexture(emissiveSource, index: 0)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -727,7 +750,7 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
             hDesc.colorAttachments[0].loadAction = .dontCare
             hDesc.colorAttachments[0].storeAction = .store
             if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: hDesc) {
-                encoder.label = "Crimson.BloomBlurH[\(passIdx)]"
+                encoder.label = "Hemoglobin.BloomBlurH[\(passIdx)]"
                 encoder.setRenderPipelineState(bloomBlurPipeline)
                 encoder.setFragmentTexture(bloomA, index: 0)
                 encoder.setFragmentBytes(&hParams, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
@@ -741,7 +764,7 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
             vDesc.colorAttachments[0].loadAction = .dontCare
             vDesc.colorAttachments[0].storeAction = .store
             if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: vDesc) {
-                encoder.label = "Crimson.BloomBlurV[\(passIdx)]"
+                encoder.label = "Hemoglobin.BloomBlurV[\(passIdx)]"
                 encoder.setRenderPipelineState(bloomBlurPipeline)
                 encoder.setFragmentTexture(bloomB, index: 0)
                 encoder.setFragmentBytes(&vParams, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
@@ -771,7 +794,7 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
         )
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else { return }
-        encoder.label = "Crimson.ACESComposite"
+        encoder.label = "Hemoglobin.ACESComposite"
         encoder.setRenderPipelineState(compositePipeline)
         encoder.setFragmentTexture(sceneColor, index: 0)
         encoder.setFragmentTexture(finalBloom, index: 1)
@@ -789,13 +812,13 @@ public final class CrimsonMetalRenderer: NSObject, MTKViewDelegate, ObservableOb
             return compiled
         }
 
-        // Fallback for CLI `swift build`: load CrimsonShaders.metal resource and compile with safe math.
-        guard let url = Bundle.module.url(forResource: "CrimsonShaders", withExtension: "metal", subdirectory: "Shaders")
-            ?? Bundle.module.url(forResource: "CrimsonShaders", withExtension: "metal") else {
+        // Fallback for CLI `swift build`: load HemoglobinShaders.metal resource and compile with safe math.
+        guard let url = Bundle.module.url(forResource: "HemoglobinShaders", withExtension: "metal", subdirectory: "Shaders")
+            ?? Bundle.module.url(forResource: "HemoglobinShaders", withExtension: "metal") else {
             throw NSError(
-                domain: "CrimsonMetal",
+                domain: "HemoglobinMetal",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "CrimsonShaders.metal missing from Bundle.module"]
+                userInfo: [NSLocalizedDescriptionKey: "HemoglobinShaders.metal missing from Bundle.module"]
             )
         }
 

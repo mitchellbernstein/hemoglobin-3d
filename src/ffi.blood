@@ -1,11 +1,11 @@
-/// C11 & WebAssembly FFI surface exporting Crimson3D to Swift/Metal, WebGPU/WebGL2, and C hosts.
+/// C11 & WebAssembly FFI surface exporting Hemoglobin-3D to Swift/Metal, WebGPU/WebGL2, and C hosts.
 ///
 /// Ownership and lifetime contract (matches `examples/c-host`):
 /// - Engine instances live in `std.hot` opaque `u64` boxes (zero mutable globals).
 /// - Functions never return pointers to temporary Blood allocations. Hosts query `*_count(handle)`
 ///   and pass their own destination slice (`MTLBuffer.contents()`, WASM linear memory, or C array)
-///   into `crimson_copy_*`, which writes straight into host memory in one tight loop.
-namespace crimson
+///   into `hemo_copy_*`, which writes straight into host memory in one tight loop.
+namespace hemoglobin
 
 /// Combined owning engine instance stored behind an opaque `u64` FFI handle.
 pub struct EngineInstance {
@@ -13,9 +13,9 @@ pub struct EngineInstance {
     pub fb: FrameBuffers
 }
 
-/// Create a new Crimson3D engine instance and return its opaque handle (0 on failure).
-@export("crimson_create")
-pub fn crimson_create(width: u32, height: u32, seed: u64) -> u64 {
+/// Create a new Hemoglobin-3D engine instance and return its opaque handle (0 on failure).
+@export("hemo_create")
+pub fn hemo_create(width: u32, height: u32, seed: u64) -> u64 {
     let w = if width == 0u32 { 1280u32 } else { width }
     let h = if height == 0u32 { 720u32 } else { height }
     let scene = scene_new(w, h, seed, DEFAULT_GRASS_COUNT, DEFAULT_FLOWER_COUNT)
@@ -29,16 +29,34 @@ pub fn crimson_create(width: u32, height: u32, seed: u64) -> u64 {
     }
 }
 
-/// Destroy an engine instance previously returned by `crimson_create`.
-@export("crimson_destroy")
-pub fn crimson_destroy(handle: u64) {
+/// Create a new Hemoglobin-3D engine instance with explicit grass and wildflower counts.
+@export("hemo_create_ex")
+pub fn hemo_create_ex(width: u32, height: u32, seed: u64, grass_count: u32, flower_count: u32) -> u64 {
+    let w = if width == 0u32 { 1280u32 } else { width }
+    let h = if height == 0u32 { 720u32 } else { height }
+    let gc = std.num.clamp(grass_count, 64u32, 100000u32)
+    let fc = std.num.clamp(flower_count, 0u32, 15000u32)
+    let scene = scene_new(w, h, seed, gc, fc)
+    let total_g = scene.grass_data.len().to_u32()
+    let fb = frame_buffers_new(total_g, scene.avatars.len().to_u32())
+    compile_frame(scene, mut fb)
+    let inst = EngineInstance { scene, fb }
+    match std.hot.try_box_new(move inst) {
+        .Ok(raw) => raw
+        .Err(_) => 0u64
+    }
+}
+
+/// Destroy an engine instance previously returned by `hemo_create`.
+@export("hemo_destroy")
+pub fn hemo_destroy(handle: u64) {
     if handle == 0u64 { return }
     let _ = std.hot.try_box_drop<EngineInstance>(handle)
 }
 
 /// Update viewport dimensions and camera aspect ratio.
-@export("crimson_resize")
-pub fn crimson_resize(handle: u64, width: u32, height: u32) {
+@export("hemo_resize")
+pub fn hemo_resize(handle: u64, width: u32, height: u32) {
     if handle == 0u64 { return }
     let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
         scene_resize(mut inst.scene, width, height)
@@ -48,8 +66,8 @@ pub fn crimson_resize(handle: u64, width: u32, height: u32) {
 }
 
 /// Advance simulation by `dt` seconds and compile the next frame (zero heap allocations).
-@export("crimson_step")
-pub fn crimson_step(handle: u64, dt: f32) {
+@export("hemo_step")
+pub fn hemo_step(handle: u64, dt: f32) {
     if handle == 0u64 { return }
     let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
         scene_step(mut inst.scene, dt)
@@ -59,8 +77,8 @@ pub fn crimson_step(handle: u64, dt: f32) {
 }
 
 /// Update normalized pointer coordinates `[-1, 1]` for subtle camera parallax.
-@export("crimson_set_pointer")
-pub fn crimson_set_pointer(handle: u64, nx: f32, ny: f32, _down: u32) {
+@export("hemo_set_pointer")
+pub fn hemo_set_pointer(handle: u64, nx: f32, ny: f32, _down: u32) {
     if handle == 0u64 { return }
     let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
         scene_set_pointer(mut inst.scene, nx, ny)
@@ -69,8 +87,8 @@ pub fn crimson_set_pointer(handle: u64, nx: f32, ny: f32, _down: u32) {
 }
 
 /// Apply an orbit drag delta and zoom delta to the spring-damped camera rig.
-@export("crimson_orbit_camera")
-pub fn crimson_orbit_camera(handle: u64, dx: f32, dy: f32, zoom: f32) {
+@export("hemo_orbit_camera")
+pub fn hemo_orbit_camera(handle: u64, dx: f32, dy: f32, zoom: f32) {
     if handle == 0u64 { return }
     let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
         scene_orbit_camera(mut inst.scene, dx, dy, zoom)
@@ -79,8 +97,8 @@ pub fn crimson_orbit_camera(handle: u64, dx: f32, dy: f32, zoom: f32) {
 }
 
 /// Transition to onboarding step `0..3` (moves camera rig and swaps active speaker).
-@export("crimson_set_onboarding_step")
-pub fn crimson_set_onboarding_step(handle: u64, step: u32) {
+@export("hemo_set_onboarding_step")
+pub fn hemo_set_onboarding_step(handle: u64, step: u32) {
     if handle == 0u64 { return }
     let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
         scene_set_onboarding_step(mut inst.scene, step)
@@ -89,8 +107,8 @@ pub fn crimson_set_onboarding_step(handle: u64, step: u32) {
 }
 
 /// Trigger talking bounce & highlight glow on character `character_idx`.
-@export("crimson_trigger_talk")
-pub fn crimson_trigger_talk(handle: u64, character_idx: u32) {
+@export("hemo_trigger_talk")
+pub fn hemo_trigger_talk(handle: u64, character_idx: u32) {
     if handle == 0u64 { return }
     let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
         scene_trigger_talk(mut inst.scene, character_idx)
@@ -99,8 +117,8 @@ pub fn crimson_trigger_talk(handle: u64, character_idx: u32) {
 }
 
 /// Deterministically randomize all avatar archetypes, palettes, and scales from `seed`.
-@export("crimson_randomize_avatars")
-pub fn crimson_randomize_avatars(handle: u64, seed: u64) {
+@export("hemo_randomize_avatars")
+pub fn hemo_randomize_avatars(handle: u64, seed: u64) {
     if handle == 0u64 { return }
     let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
         scene_randomize_avatars(mut inst.scene, seed)
@@ -109,9 +127,20 @@ pub fn crimson_randomize_avatars(handle: u64, seed: u64) {
     }
 }
 
+/// Set a specific avatar slot to the requested archetype (0..4) and palette index (0..9).
+@export("hemo_set_avatar")
+pub fn hemo_set_avatar(handle: u64, idx: u32, archetype: u32, palette_idx: u32) {
+    if handle == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        scene_set_avatar(mut inst.scene, idx, archetype, palette_idx)
+        compile_frame(inst.scene, mut inst.fb)
+        1u32
+    }
+}
+
 /// Copy `FrameUniforms` (16 x vec4 = 256B = 64 f32) into caller's float buffer. Returns floats written.
-@export("crimson_copy_frame_uniforms")
-pub fn crimson_copy_frame_uniforms(handle: u64, mut out: [f32]) -> u32 {
+@export("hemo_copy_frame_uniforms")
+pub fn hemo_copy_frame_uniforms(handle: u64, mut out: [f32]) -> u32 {
     if handle == 0u64 || out.len() < 64u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let u = inst.fb.uniforms
@@ -137,8 +166,8 @@ pub fn crimson_copy_frame_uniforms(handle: u64, mut out: [f32]) -> u32 {
 }
 
 /// Copy `EngineStats` (12 x u32 = 48B) into caller's u32 buffer. Returns u32 count written.
-@export("crimson_copy_stats")
-pub fn crimson_copy_stats(handle: u64, mut out: [u32]) -> u32 {
+@export("hemo_copy_stats")
+pub fn hemo_copy_stats(handle: u64, mut out: [u32]) -> u32 {
     if handle == 0u64 || out.len() < 12u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let s = inst.fb.stats
@@ -159,15 +188,15 @@ pub fn crimson_copy_stats(handle: u64, mut out: [u32]) -> u32 {
     res ?? 0u32
 }
 
-@export("crimson_vertex_count")
-pub fn crimson_vertex_count(handle: u64) -> u32 {
+@export("hemo_vertex_count")
+pub fn hemo_vertex_count(handle: u64) -> u32 {
     if handle == 0u64 { return 0u32 }
     (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.scene.meshes.vertices.len().to_u32() }) ?? 0u32
 }
 
 /// Copy packed `Vertex3D` stream (12 f32 per vertex) into caller's float buffer.
-@export("crimson_copy_vertices")
-pub fn crimson_copy_vertices(handle: u64, mut out: [f32]) -> u32 {
+@export("hemo_copy_vertices")
+pub fn hemo_copy_vertices(handle: u64, mut out: [f32]) -> u32 {
     if handle == 0u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let verts = inst.scene.meshes.vertices.view_of()
@@ -194,15 +223,15 @@ pub fn crimson_copy_vertices(handle: u64, mut out: [f32]) -> u32 {
     res ?? 0u32
 }
 
-@export("crimson_index_count")
-pub fn crimson_index_count(handle: u64) -> u32 {
+@export("hemo_index_count")
+pub fn hemo_index_count(handle: u64) -> u32 {
     if handle == 0u64 { return 0u32 }
     (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.scene.meshes.indices.len().to_u32() }) ?? 0u32
 }
 
 /// Copy unified `u32` index buffer into caller's u32 buffer.
-@export("crimson_copy_indices")
-pub fn crimson_copy_indices(handle: u64, mut out: [u32]) -> u32 {
+@export("hemo_copy_indices")
+pub fn hemo_copy_indices(handle: u64, mut out: [u32]) -> u32 {
     if handle == 0u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let idxs = inst.scene.meshes.indices.view_of()
@@ -215,15 +244,15 @@ pub fn crimson_copy_indices(handle: u64, mut out: [u32]) -> u32 {
     res ?? 0u32
 }
 
-@export("crimson_mesh_instance_count")
-pub fn crimson_mesh_instance_count(handle: u64) -> u32 {
+@export("hemo_mesh_instance_count")
+pub fn hemo_mesh_instance_count(handle: u64) -> u32 {
     if handle == 0u64 { return 0u32 }
     (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.fb.mesh_instances.len().to_u32() }) ?? 0u32
 }
 
 /// Copy packed `MeshInstance` stream (28 f32 = 112B per instance) into caller's float buffer.
-@export("crimson_copy_mesh_instances")
-pub fn crimson_copy_mesh_instances(handle: u64, mut out: [f32]) -> u32 {
+@export("hemo_copy_mesh_instances")
+pub fn hemo_copy_mesh_instances(handle: u64, mut out: [f32]) -> u32 {
     if handle == 0u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let src = inst.fb.mesh_instances.view_of()
@@ -266,15 +295,15 @@ pub fn crimson_copy_mesh_instances(handle: u64, mut out: [f32]) -> u32 {
     res ?? 0u32
 }
 
-@export("crimson_grass_instance_count")
-pub fn crimson_grass_instance_count(handle: u64) -> u32 {
+@export("hemo_grass_instance_count")
+pub fn hemo_grass_instance_count(handle: u64) -> u32 {
     if handle == 0u64 { return 0u32 }
     (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.fb.grass_instances.len().to_u32() }) ?? 0u32
 }
 
 /// Copy packed `GrassInstance` stream (8 f32 = 32B per instance) into caller's float buffer.
-@export("crimson_copy_grass_instances")
-pub fn crimson_copy_grass_instances(handle: u64, mut out: [f32]) -> u32 {
+@export("hemo_copy_grass_instances")
+pub fn hemo_copy_grass_instances(handle: u64, mut out: [f32]) -> u32 {
     if handle == 0u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let src = inst.fb.grass_instances.view_of()
@@ -297,15 +326,15 @@ pub fn crimson_copy_grass_instances(handle: u64, mut out: [f32]) -> u32 {
     res ?? 0u32
 }
 
-@export("crimson_point_light_count")
-pub fn crimson_point_light_count(handle: u64) -> u32 {
+@export("hemo_point_light_count")
+pub fn hemo_point_light_count(handle: u64) -> u32 {
     if handle == 0u64 { return 0u32 }
     (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.fb.point_lights.len().to_u32() }) ?? 0u32
 }
 
 /// Copy packed `PointLight` stream (8 f32 = 32B per light) into caller's float buffer.
-@export("crimson_copy_point_lights")
-pub fn crimson_copy_point_lights(handle: u64, mut out: [f32]) -> u32 {
+@export("hemo_copy_point_lights")
+pub fn hemo_copy_point_lights(handle: u64, mut out: [f32]) -> u32 {
     if handle == 0u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let src = inst.fb.point_lights.view_of()
@@ -328,15 +357,15 @@ pub fn crimson_copy_point_lights(handle: u64, mut out: [f32]) -> u32 {
     res ?? 0u32
 }
 
-@export("crimson_draw_command_count")
-pub fn crimson_draw_command_count(handle: u64) -> u32 {
+@export("hemo_draw_command_count")
+pub fn hemo_draw_command_count(handle: u64) -> u32 {
     if handle == 0u64 { return 0u32 }
     (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.fb.draw_commands.len().to_u32() }) ?? 0u32
 }
 
 /// Copy packed `DrawCommand` stream (8 u32 = 32B per command) into caller's u32 buffer.
-@export("crimson_copy_draw_commands")
-pub fn crimson_copy_draw_commands(handle: u64, mut out: [u32]) -> u32 {
+@export("hemo_copy_draw_commands")
+pub fn hemo_copy_draw_commands(handle: u64, mut out: [u32]) -> u32 {
     if handle == 0u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let src = inst.fb.draw_commands.view_of()
@@ -359,17 +388,17 @@ pub fn crimson_copy_draw_commands(handle: u64, mut out: [u32]) -> u32 {
     res ?? 0u32
 }
 
-@export("crimson_anchor_count")
-pub fn crimson_anchor_count(handle: u64) -> u32 {
+@export("hemo_anchor_count")
+pub fn hemo_anchor_count(handle: u64) -> u32 {
     if handle == 0u64 { return 0u32 }
     (std.hot.try_with_box<EngineInstance, u32>(handle) { inst => inst.fb.screen_anchors.len().to_u32() }) ?? 0u32
 }
 
 /// Copy projected 2D head anchors (`ScreenAnchor`, 8 f32 slots per anchor) for speech bubbles.
 /// Layout per anchor: [entity_id_f, visible_f, screen_x, screen_y, ndc_depth, talking_weight, color_rgba_f_bits_or_u32, archetype_f]
-/// Note: use `crimson_copy_anchors_raw` when exact `u32` bit patterns are needed.
-@export("crimson_copy_anchors")
-pub fn crimson_copy_anchors(handle: u64, mut out: [f32]) -> u32 {
+/// Note: use `hemo_copy_anchors_raw` when exact `u32` bit patterns are needed.
+@export("hemo_copy_anchors")
+pub fn hemo_copy_anchors(handle: u64, mut out: [f32]) -> u32 {
     if handle == 0u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let src = inst.fb.screen_anchors.view_of()
@@ -392,9 +421,9 @@ pub fn crimson_copy_anchors(handle: u64, mut out: [f32]) -> u32 {
     res ?? 0u32
 }
 
-/// Copy raw `ScreenAnchor` RGBA color u32 values alongside `crimson_copy_anchors`.
-@export("crimson_copy_anchor_colors")
-pub fn crimson_copy_anchor_colors(handle: u64, mut out: [u32]) -> u32 {
+/// Copy raw `ScreenAnchor` RGBA color u32 values alongside `hemo_copy_anchors`.
+@export("hemo_copy_anchor_colors")
+pub fn hemo_copy_anchor_colors(handle: u64, mut out: [u32]) -> u32 {
     if handle == 0u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let src = inst.fb.screen_anchors.view_of()

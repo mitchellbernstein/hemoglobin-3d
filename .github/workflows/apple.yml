@@ -16,7 +16,7 @@ env:
 
 jobs:
   apple:
-    name: macOS 15 (staticlib, Metal shader compile, Swift package)
+    name: macOS 15 (staticlib, Metal shader compile, Swift release app)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -35,62 +35,15 @@ jobs:
           echo "$HOME/.local/blood" >> "$GITHUB_PATH"
           "$HOME/.local/blood/blood" --version
 
-      - name: Build macos-arm64 staticlib
-        run: |
-          mkdir -p build/macos-arm64
-          MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path)"
-          BLOOD_MACOSX_SDK="$MACOS_SDK" blood build --release --emit staticlib --emit-header build/macos-arm64/crimson.h -o build/macos-arm64/libcrimson.a
-          ls -lh build/macos-arm64/libcrimson.a
-
-      - name: Build optional iOS / iOS Simulator staticlibs when SDKs are available
-        run: |
-          if IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)"; then
-            echo "Found iphoneos SDK: $IOS_SDK"
-            mkdir -p build/ios-arm64
-            BLOOD_IOS_SDK="$IOS_SDK" blood build --release --emit staticlib --target ios-arm64 -o build/ios-arm64/libcrimson.a
-          else
-            echo "::notice::iphoneos SDK not available on runner; skipping ios-arm64 staticlib."
-          fi
-
-          if SIM_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path 2>/dev/null)"; then
-            echo "Found iphonesimulator SDK: $SIM_SDK"
-            mkdir -p build/ios-sim-arm64
-            BLOOD_IOS_SIMULATOR_SDK="$SIM_SDK" blood build --release --emit staticlib --target ios-sim-arm64 -o build/ios-sim-arm64/libcrimson.a
-          else
-            echo "::notice::iphonesimulator SDK not available on runner; skipping ios-sim-arm64 staticlib."
-          fi
-
       - name: Compile Metal shaders
         run: |
-          SHADER="apple/Sources/CrimsonMetal/Shaders/CrimsonShaders.metal"
-          if [ ! -f "$SHADER" ]; then
-            echo "::notice::$SHADER not present; skipping Metal shader compilation."
-            exit 0
-          fi
+          SHADER="apple/Sources/HemoglobinMetal/Shaders/HemoglobinShaders.metal"
           mkdir -p build/metal
-          xcrun metal -fmetal-math-mode=safe -mmacosx-version-min=15.0 -I generated -c "$SHADER" -o build/metal/CrimsonShaders.air
-          ls -lh build/metal/CrimsonShaders.air
+          xcrun metal -fmetal-math-mode=safe -mmacosx-version-min=15.0 -I generated -c "$SHADER" -o build/metal/HemoglobinShaders.air
+          ls -lh build/metal/HemoglobinShaders.air
 
-      - name: Build XCFramework and Swift package
+      - name: Build macOS XCFramework and compile MeadowDemo (release)
         run: |
-          XCF_SCRIPT=""
-          if [ -x apple/scripts/build_xcframework.sh ]; then
-            XCF_SCRIPT="apple/scripts/build_xcframework.sh"
-          elif [ -f apple/scripts/build_xcframework.sh ]; then
-            XCF_SCRIPT="bash apple/scripts/build_xcframework.sh"
-          elif [ -f apple/build_xcframework.sh ]; then
-            XCF_SCRIPT="bash apple/build_xcframework.sh"
-          fi
-
-          if [ -z "$XCF_SCRIPT" ]; then
-            echo "::notice::build_xcframework.sh not present; skipping XCFramework and swift build."
-            exit 0
-          fi
-
-          if $XCF_SCRIPT; then
-            echo "XCFramework built; running swift build in apple/."
-            (cd apple && swift build)
-          else
-            echo "::warning::build_xcframework.sh failed; skipping swift build."
-            exit 0
-          fi
+          chmod +x apple/scripts/build_xcframework.sh
+          ./apple/scripts/build_xcframework.sh --macos-only
+          cd apple && swift build -c release

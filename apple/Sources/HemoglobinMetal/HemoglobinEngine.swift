@@ -1,5 +1,5 @@
 import Foundation
-import CCrimson
+import CHemoglobin
 
 /// Per-frame telemetry snapshot decoded from Blood's `EngineStats` (48 bytes / 12 x `UInt32`).
 public struct EngineTelemetry: Sendable, Equatable {
@@ -15,7 +15,7 @@ public struct EngineTelemetry: Sendable, Equatable {
     public var lightCount: UInt32 = 0
     public var engineStepTimeNs: UInt32 = 0
     public var encodeTimeNs: UInt32 = 0
-    /// Host wall-clock timing around `crimson_step` in microseconds.
+    /// Host wall-clock timing around `hemo_step` in microseconds.
     public var stepTimeMicros: Double = 0
     /// Smoothed presentation frame rate reported by the Metal renderer.
     public var fps: Double = 0
@@ -24,7 +24,7 @@ public struct EngineTelemetry: Sendable, Equatable {
 
     @inline(__always)
     public mutating func load(from raw: UnsafePointer<UInt32>, count: Int) {
-        guard count >= CrimsonEngine.statsU32Count else { return }
+        guard count >= HemoglobinEngine.statsU32Count else { return }
         frameIndex = raw[0]
         totalEntities = raw[1]
         visibleEntities = raw[2]
@@ -41,7 +41,7 @@ public struct EngineTelemetry: Sendable, Equatable {
 }
 
 /// Projected 2D character head anchor for SwiftUI speech bubbles.
-/// Color bits come directly from `crimson_copy_anchor_colors` (exact packed RGBA8).
+/// Color bits come directly from `hemo_copy_anchor_colors` (exact packed RGBA8).
 public struct ProjectedAnchor: Identifiable, Sendable, Equatable {
     public let id: UInt32
     public let visible: Bool
@@ -63,8 +63,8 @@ public struct ProjectedAnchor: Identifiable, Sendable, Equatable {
     public var alpha: Double { Double(colorRGBA & 0xFF) / 255.0 }
 }
 
-/// Pipeline tags matching `CRIMSON_PIPE_*` in `generated/crimson_types.h`.
-public enum CrimsonPipelineKind: UInt32, Sendable {
+/// Pipeline tags matching `HEMO_PIPE_*` in `generated/hemo_types.h`.
+public enum HemoglobinPipelineKind: UInt32, Sendable {
     case sky = 0
     case terrain = 1
     case grassInstanced = 2
@@ -74,29 +74,29 @@ public enum CrimsonPipelineKind: UInt32, Sendable {
 }
 
 /// Errors raised when initializing the Blood core engine.
-public enum CrimsonEngineError: Error, LocalizedError {
+public enum HemoglobinEngineError: Error, LocalizedError {
     case createFailed(trapCode: Int32, message: String?)
 
     public var errorDescription: String? {
         switch self {
         case .createFailed(let code, let message):
             if let message, !message.isEmpty {
-                return "crimson_create failed (trap \(code)): \(message)"
+                return "hemo_create failed (trap \(code)): \(message)"
             }
-            return "crimson_create failed (trap \(code))"
+            return "hemo_create failed (trap \(code))"
         }
     }
 }
 
-/// Main-thread-bound safe Swift wrapper around the Blood `crimson_*` C11 ABI.
+/// Main-thread-bound safe Swift wrapper around the Blood `hemo_*` C11 ABI.
 ///
 /// Ownership contract:
-/// - `crimson_create` allocates a thread-pinned `std.hot` opaque handle, so all calls
+/// - `hemo_create` allocates a thread-pinned `std.hot` opaque handle, so all calls
 ///   from creation through destruction run on `@MainActor`.
 /// - Zero-copy `copy*` methods write straight into caller-provided raw pointers
 ///   (typically triple-buffered `MTLBuffer.contents()`) with zero per-frame heap allocations.
 @MainActor
-public final class CrimsonEngine {
+public final class HemoglobinEngine {
     public static let vertexFloatStride = 12       // 48 bytes / 4
     public static let meshInstanceFloatStride = 28 // 112 bytes / 4
     public static let grassInstanceFloatStride = 8 // 32 bytes / 4
@@ -121,7 +121,7 @@ public final class CrimsonEngine {
         let enterStatus = blood_thread_enter()
         self.didEnterThread = (enterStatus == 0)
 
-        let created = crimson_create(safeW, safeH, seed)
+        let created = hemo_create(safeW, safeH, seed)
         if created == 0 {
             let code = blood_last_trap_code()
             let msgPtr = blood_last_trap_msg()
@@ -130,14 +130,14 @@ public final class CrimsonEngine {
                 blood_thread_leave()
                 didEnterThread = false
             }
-            throw CrimsonEngineError.createFailed(trapCode: code, message: msg)
+            throw HemoglobinEngineError.createFailed(trapCode: code, message: msg)
         }
         self.handle = created
     }
 
     public func shutdown() {
         if handle != 0 {
-            crimson_destroy(handle)
+            hemo_destroy(handle)
             handle = 0
         }
         if didEnterThread {
@@ -148,7 +148,7 @@ public final class CrimsonEngine {
 
     deinit {
         if handle != 0 && Thread.isMainThread {
-            crimson_destroy(handle)
+            hemo_destroy(handle)
             handle = 0
         }
         if didEnterThread && Thread.isMainThread {
@@ -176,110 +176,128 @@ public final class CrimsonEngine {
         guard safeW != viewportWidth || safeH != viewportHeight else { return }
         viewportWidth = safeW
         viewportHeight = safeH
-        crimson_resize(handle, safeW, safeH)
+        hemo_resize(handle, safeW, safeH)
     }
 
     public func step(dt: Float) {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        crimson_step(handle, dt)
+        hemo_step(handle, dt)
         let t1 = DispatchTime.now().uptimeNanoseconds
         lastHostStepMicros = Double(t1 &- t0) / 1_000.0
     }
 
     public func setPointer(normalizedX nx: Float, normalizedY ny: Float, isDown: Bool = false) {
-        crimson_set_pointer(handle, nx, ny, isDown ? 1 : 0)
+        hemo_set_pointer(handle, nx, ny, isDown ? 1 : 0)
     }
 
     public func orbitCamera(dx: Float, dy: Float, zoom: Float) {
-        crimson_orbit_camera(handle, dx, dy, zoom)
+        hemo_orbit_camera(handle, dx, dy, zoom)
     }
 
     public func setOnboardingStep(_ step: UInt32) {
-        crimson_set_onboarding_step(handle, step)
+        hemo_set_onboarding_step(handle, step)
     }
 
     public func triggerTalk(characterIndex: UInt32) {
-        crimson_trigger_talk(handle, characterIndex)
+        hemo_trigger_talk(handle, characterIndex)
     }
 
     public func randomizeAvatars(seed: UInt64) {
-        crimson_randomize_avatars(handle, seed)
+        hemo_randomize_avatars(handle, seed)
+    }
+
+    public func setAvatar(index: UInt32, archetype: UInt32, paletteIndex: UInt32) {
+        hemo_set_avatar(handle, index, archetype, paletteIndex)
+    }
+
+    /// Recreate the Blood engine instance with new grass & wildflower counts (for live density toggles).
+    public func recreate(grassCount: UInt32, flowerCount: UInt32, seed: UInt64 = 0xC213_504E_2026) throws {
+        let created = hemo_create_ex(viewportWidth, viewportHeight, seed, grassCount, flowerCount)
+        if created == 0 {
+            let code = blood_last_trap_code()
+            let msgPtr = blood_last_trap_msg()
+            throw HemoglobinEngineError.createFailed(trapCode: code, message: msgPtr.map { String(cString: $0) })
+        }
+        if handle != 0 {
+            hemo_destroy(handle)
+        }
+        handle = created
     }
 
     // MARK: - Element Counts
 
-    @inline(__always) public var vertexCount: Int { Int(crimson_vertex_count(handle)) }
-    @inline(__always) public var indexCount: Int { Int(crimson_index_count(handle)) }
-    @inline(__always) public var meshInstanceCount: Int { Int(crimson_mesh_instance_count(handle)) }
-    @inline(__always) public var grassInstanceCount: Int { Int(crimson_grass_instance_count(handle)) }
-    @inline(__always) public var pointLightCount: Int { Int(crimson_point_light_count(handle)) }
-    @inline(__always) public var drawCommandCount: Int { Int(crimson_draw_command_count(handle)) }
-    @inline(__always) public var anchorCount: Int { Int(crimson_anchor_count(handle)) }
+    @inline(__always) public var vertexCount: Int { Int(hemo_vertex_count(handle)) }
+    @inline(__always) public var indexCount: Int { Int(hemo_index_count(handle)) }
+    @inline(__always) public var meshInstanceCount: Int { Int(hemo_mesh_instance_count(handle)) }
+    @inline(__always) public var grassInstanceCount: Int { Int(hemo_grass_instance_count(handle)) }
+    @inline(__always) public var pointLightCount: Int { Int(hemo_point_light_count(handle)) }
+    @inline(__always) public var drawCommandCount: Int { Int(hemo_draw_command_count(handle)) }
+    @inline(__always) public var anchorCount: Int { Int(hemo_anchor_count(handle)) }
 
     // MARK: - Zero-Copy Buffer Fills (Write Directly Into MTLBuffer.contents())
 
     @discardableResult
     @inline(__always)
     public func copyVertices(into destination: UnsafeMutablePointer<Float>, floatCapacity: Int) -> Int {
-        Int(crimson_copy_vertices(handle, destination, floatCapacity))
+        Int(hemo_copy_vertices(handle, destination, floatCapacity))
     }
 
     @discardableResult
     @inline(__always)
     public func copyIndices(into destination: UnsafeMutablePointer<UInt32>, countCapacity: Int) -> Int {
-        Int(crimson_copy_indices(handle, destination, countCapacity))
+        Int(hemo_copy_indices(handle, destination, countCapacity))
     }
 
     @discardableResult
     @inline(__always)
     public func copyFrameUniforms(into destination: UnsafeMutablePointer<Float>, floatCapacity: Int = frameUniformFloatCount) -> Int {
-        Int(crimson_copy_frame_uniforms(handle, destination, floatCapacity))
+        Int(hemo_copy_frame_uniforms(handle, destination, floatCapacity))
     }
 
     @discardableResult
     @inline(__always)
     public func copyMeshInstances(into destination: UnsafeMutablePointer<Float>, floatCapacity: Int) -> Int {
-        Int(crimson_copy_mesh_instances(handle, destination, floatCapacity))
+        Int(hemo_copy_mesh_instances(handle, destination, floatCapacity))
     }
 
     @discardableResult
     @inline(__always)
     public func copyGrassInstances(into destination: UnsafeMutablePointer<Float>, floatCapacity: Int) -> Int {
-        Int(crimson_copy_grass_instances(handle, destination, floatCapacity))
+        Int(hemo_copy_grass_instances(handle, destination, floatCapacity))
     }
 
     @discardableResult
     @inline(__always)
     public func copyPointLights(into destination: UnsafeMutablePointer<Float>, floatCapacity: Int) -> Int {
-        Int(crimson_copy_point_lights(handle, destination, floatCapacity))
+        Int(hemo_copy_point_lights(handle, destination, floatCapacity))
     }
 
     @discardableResult
     @inline(__always)
     public func copyDrawCommands(into destination: UnsafeMutablePointer<UInt32>, u32Capacity: Int) -> Int {
-        Int(crimson_copy_draw_commands(handle, destination, u32Capacity))
+        Int(hemo_copy_draw_commands(handle, destination, u32Capacity))
     }
 
     @discardableResult
     @inline(__always)
     public func copyStats(into destination: UnsafeMutablePointer<UInt32>, u32Capacity: Int = statsU32Count) -> Int {
-        Int(crimson_copy_stats(handle, destination, u32Capacity))
+        Int(hemo_copy_stats(handle, destination, u32Capacity))
     }
 
     @discardableResult
     @inline(__always)
     public func copyAnchorsRaw(into destination: UnsafeMutablePointer<Float>, floatCapacity: Int) -> Int {
-        Int(crimson_copy_anchors(handle, destination, floatCapacity))
+        Int(hemo_copy_anchors(handle, destination, floatCapacity))
     }
 
     @discardableResult
     @inline(__always)
     public func copyAnchorColors(into destination: UnsafeMutablePointer<UInt32>, u32Capacity: Int) -> Int {
-        Int(crimson_copy_anchor_colors(handle, destination, u32Capacity))
+        Int(hemo_copy_anchor_colors(handle, destination, u32Capacity))
     }
 
     /// Populate caller-owned scratch arrays into typed `ProjectedAnchor` values using exact
-    /// RGBA color bits from `crimson_copy_anchor_colors`.
+    /// RGBA color bits from `hemo_copy_anchor_colors`.
     public func readProjectedAnchors(
         floatScratch: UnsafeMutablePointer<Float>,
         colorScratch: UnsafeMutablePointer<UInt32>,
@@ -289,8 +307,8 @@ public final class CrimsonEngine {
         outAnchors.removeAll(keepingCapacity: true)
         guard capacity > 0 else { return }
 
-        let nAnchors = Int(crimson_copy_anchors(handle, floatScratch, capacity * Self.anchorFloatStride))
-        let nColors = Int(crimson_copy_anchor_colors(handle, colorScratch, capacity))
+        let nAnchors = Int(hemo_copy_anchors(handle, floatScratch, capacity * Self.anchorFloatStride))
+        let nColors = Int(hemo_copy_anchor_colors(handle, colorScratch, capacity))
         let count = min(nAnchors, nColors)
         let invW = viewportWidth > 0 ? 1.0 / Double(viewportWidth) : 1.0
         let invH = viewportHeight > 0 ? 1.0 / Double(viewportHeight) : 1.0
