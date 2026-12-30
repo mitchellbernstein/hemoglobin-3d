@@ -74,7 +74,7 @@ pushd "${REPO_ROOT}" >/dev/null
 
 # 1. Build macOS arm64 staticlib and emit header for ABI verification.
 MACOS_LIB="${STAGE_DIR}/macos-arm64/libhemoglobin.a"
-EMITTED_HEADER="${STAGE_DIR}/hemo_emitted.h"
+EMITTED_HEADER="${STAGE_DIR}/macos-arm64/hemo.h"
 
 MACOS_TARGET_ARGS=()
 if [[ -n "${BLOOD_MACOS_TARGET:-}" ]]; then
@@ -144,11 +144,11 @@ if [[ "${MACOS_ONLY}" -eq 0 ]]; then
     "${BLOOD_BIN}" build \
         --release \
         --emit staticlib \
-        --emit-header "${STAGE_DIR}/hemo_ios_emitted.h" \
+        --emit-header "${STAGE_DIR}/ios-arm64/hemo.h" \
         --target ios-arm64 \
         -o "${IOS_LIB}"
 
-    if ! diff -u "${GENERATED_DIR}/hemo.h" "${STAGE_DIR}/hemo_ios_emitted.h"; then
+    if ! diff -u "${GENERATED_DIR}/hemo.h" "${STAGE_DIR}/ios-arm64/hemo.h"; then
         echo "error: ios-arm64 emitted hemo.h differs from generated/hemo.h" >&2
         exit 1
     fi
@@ -157,11 +157,11 @@ if [[ "${MACOS_ONLY}" -eq 0 ]]; then
     "${BLOOD_BIN}" build \
         --release \
         --emit staticlib \
-        --emit-header "${STAGE_DIR}/hemo_ios_sim_emitted.h" \
+        --emit-header "${STAGE_DIR}/ios-sim-arm64/hemo.h" \
         --target ios-sim-arm64 \
         -o "${IOS_SIM_LIB}"
 
-    if ! diff -u "${GENERATED_DIR}/hemo.h" "${STAGE_DIR}/hemo_ios_sim_emitted.h"; then
+    if ! diff -u "${GENERATED_DIR}/hemo.h" "${STAGE_DIR}/ios-sim-arm64/hemo.h"; then
         echo "error: ios-sim-arm64 emitted hemo.h differs from generated/hemo.h" >&2
         exit 1
     fi
