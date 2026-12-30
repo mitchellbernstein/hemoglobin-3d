@@ -31,6 +31,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     // MARK: - Pipelines & Depth States
 
     private let skyPipeline: MTLRenderPipelineState
+    private let lowCloudPipeline: MTLRenderPipelineState
     private let hillsPipeline: MTLRenderPipelineState
     private let terrainPipeline: MTLRenderPipelineState
     private let grassPipeline: MTLRenderPipelineState
@@ -144,6 +145,9 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             skyPipeline = try Self.makeScenePipeline(
                 device: device, library: library, label: "Hemoglobin.Sky",
                 vertexName: "sky_vs", fragmentName: "sky_fs"
+            )
+            lowCloudPipeline = try Self.makeLowCloudPipeline(
+                device: device, library: library, label: "Hemoglobin.LowCloud"
             )
             hillsPipeline = try Self.makeScenePipeline(
                 device: device, library: library, label: "Hemoglobin.Hills",
@@ -806,6 +810,10 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3, instanceCount: 1)
         }
 
+        encoder.setRenderPipelineState(lowCloudPipeline)
+        encoder.setDepthStencilState(skyDepthState)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 5)
+
         encoder.endEncoding()
     }
 
@@ -816,9 +824,9 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         let bakeW = 96
         let bakeH = 48
         let bakeD = 64
-        let origin = SIMD3<Float>(0.0, 8.8, -56.0)
-        let span = SIMD3<Float>(108.0, 20.0, 40.0)
-        let sunDir = simd_normalize(SIMD3<Float>(0.54, 0.29, -0.79))
+        let origin = SIMD3<Float>(0.0, 26.0, -98.0)
+        let span = SIMD3<Float>(196.0, 38.0, 66.0)
+        let sunDir = simd_normalize(SIMD3<Float>(0.46, 0.23, -0.86))
 
         var seed: UInt32 = 773134
         func rand() -> Float {
@@ -965,20 +973,20 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         }
 
         let lobes: [(Float, Float, Float, Float, Float, Float)] = [
-            (  0.0,  6.2, -55.0,  9.8, 5.4, 8.2),
-            (  4.2,  9.4, -56.2,  6.4, 4.8, 6.2),
-            ( -6.8,  7.6, -55.6,  7.0, 4.6, 6.4),
-            ( 11.4,  6.6, -54.5,  8.2, 4.8, 7.0),
-            (-14.8,  5.6, -53.8,  7.8, 4.2, 6.2),
-            ( 20.6,  5.0, -53.5,  7.2, 3.8, 6.0),
-            ( -3.4,  9.6, -54.8,  5.0, 3.6, 5.0),
-            (  9.6,  9.2, -55.8,  4.8, 3.4, 4.8),
-            (-36.5,  6.8, -58.0, 10.6, 5.8, 8.0),
-            (-28.0,  5.0, -55.5,  7.4, 4.0, 6.0),
-            ( 38.0,  7.2, -57.0, 10.8, 6.2, 8.2),
-            ( 29.5,  5.4, -55.0,  7.6, 4.2, 6.0),
-            (-24.0, 12.6, -61.5,  6.2, 3.2, 4.6),
-            ( 25.5, 13.0, -62.0,  6.4, 3.4, 4.8),
+            (  0.0, 21.5, -96.0, 18.0,  9.8, 14.0),
+            (  8.5, 27.8, -98.5, 11.8,  9.2, 11.2),
+            (-12.5, 24.4, -97.0, 13.0,  8.8, 11.4),
+            ( 21.0, 22.8, -95.0, 15.2,  9.0, 12.2),
+            (-27.5, 20.6, -93.8, 14.2,  8.0, 11.0),
+            ( 38.0, 19.8, -93.0, 13.5,  7.4, 10.6),
+            ( -6.2, 28.4, -95.8,  9.4,  7.2,  9.0),
+            ( 17.5, 27.6, -97.4,  8.8,  6.6,  8.6),
+            (-64.0, 23.0, -101.0, 19.2, 10.8, 14.0),
+            (-49.5, 19.6, -96.5, 13.6,  7.6, 10.8),
+            ( 66.5, 23.8, -100.0, 19.8, 11.2, 14.4),
+            ( 52.0, 20.2, -96.0, 14.0,  7.8, 10.8),
+            (-42.0, 33.4, -107.0, 11.8,  6.2,  8.4),
+            ( 44.5, 34.0, -108.0, 12.0,  6.4,  8.6),
         ]
 
         func macroField(_ px: Float, _ py: Float, _ pz: Float) -> Float {
@@ -1017,32 +1025,32 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
                         continue
                     }
 
-                    let m = sampleCells(px * 0.024, py * 0.024, pz * 0.024)
-                    let qx = px + (m[2] - 0.5) * 4.4
-                    let qy = py + (m[1] - 0.5) * 3.2
-                    let qz = pz + (m[3] - 0.5) * 4.4
-                    let ca = sampleCells(qx * 0.052, qy * 0.052, qz * 0.052)
+                    let m = sampleCells(px * 0.014, py * 0.014, pz * 0.014)
+                    let qx = px + (m[2] - 0.5) * 7.8
+                    let qy = py + (m[1] - 0.5) * 5.6
+                    let qz = pz + (m[3] - 0.5) * 7.8
+                    let ca = sampleCells(qx * 0.030, qy * 0.030, qz * 0.030)
                     let cb = sampleCells(
-                        qx * 0.125 + (ca[2] - 0.5) * 0.07,
-                        qy * 0.125 + (ca[0] - 0.5) * 0.07,
-                        qz * 0.125 + (ca[1] - 0.5) * 0.07
+                        qx * 0.074 + (ca[2] - 0.5) * 0.07,
+                        qy * 0.074 + (ca[0] - 0.5) * 0.07,
+                        qz * 0.074 + (ca[1] - 0.5) * 0.07
                     )
 
                     let cA = 0.64 * ca[1] + 0.265 * ca[2] + 0.095 * ca[3] - 0.485
                     let cB = 0.64 * cb[1] + 0.265 * cb[2] + 0.095 * cb[3] - 0.485
                     var d = macroField(qx, qy, qz) + 0.52 * (m[0] - 0.5) + 0.62 * cA + 0.40 * cB - 0.03
 
-                    let dx1 = (px + 2.4) / 3.8
-                    let dy1 = (py - 8.2) / 3.0
-                    let dz1 = (pz + 48.2) / 3.6
-                    let scoop1 = 0.26 * exp(-(dx1 * dx1 + dy1 * dy1 + dz1 * dz1))
-                    let dx2 = (px - 6.8) / 4.2
-                    let dy2 = (py - 7.0) / 3.2
-                    let dz2 = (pz + 49.0) / 4.0
-                    let scoop2 = 0.22 * exp(-(dx2 * dx2 + dy2 * dy2 + dz2 * dz2))
+                    let dx1 = (px + 4.4) / 7.0
+                    let dy1 = (py - 25.0) / 5.4
+                    let dz1 = (pz + 85.0) / 6.6
+                    let scoop1 = 0.24 * exp(-(dx1 * dx1 + dy1 * dy1 + dz1 * dz1))
+                    let dx2 = (px - 12.2) / 7.6
+                    let dy2 = (py - 23.0) / 5.8
+                    let dz2 = (pz + 86.5) / 7.2
+                    let scoop2 = 0.20 * exp(-(dx2 * dx2 + dy2 * dy2 + dz2 * dz2))
                     d -= scoop1 + scoop2
 
-                    let baseCut = (py - 2.6) * 0.28 + 0.12 * (m[1] - 0.5)
+                    let baseCut = (py - 14.2) * 0.16 + 0.12 * (m[1] - 0.5)
                     d = min(d, baseCut)
 
                     let wall = max(wxEdge, max(wyEdge, wzEdge))
@@ -1291,7 +1299,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         }
         let invW = 1.0 / Float(max(dofA.width, 1))
         let invH = 1.0 / Float(max(dofA.height, 1))
-        for (passIdx, radius) in [Float(1.0), Float(1.8)].enumerated() {
+        for (passIdx, radius) in [Float(1.3), Float(2.5)].enumerated() {
             var hParams = SIMD4<Float>(invW, 0.0, radius, 0.0)
             let hDesc = MTLRenderPassDescriptor()
             hDesc.colorAttachments[0].texture = dofB
@@ -1399,6 +1407,29 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         desc.fragmentFunction = library.makeFunction(name: fragmentName)
         desc.colorAttachments[0].pixelFormat = .rgba16Float
         desc.colorAttachments[1].pixelFormat = .rgba16Float
+        desc.depthAttachmentPixelFormat = .depth32Float
+        return try device.makeRenderPipelineState(descriptor: desc)
+    }
+
+    private static func makeLowCloudPipeline(
+        device: MTLDevice,
+        library: MTLLibrary,
+        label: String
+    ) throws -> MTLRenderPipelineState {
+        let desc = MTLRenderPipelineDescriptor()
+        desc.label = label
+        desc.vertexFunction = library.makeFunction(name: "low_cloud_vs")
+        desc.fragmentFunction = library.makeFunction(name: "low_cloud_fs")
+        desc.colorAttachments[0].pixelFormat = .rgba16Float
+        desc.colorAttachments[0].isBlendingEnabled = true
+        desc.colorAttachments[0].rgbBlendOperation = .add
+        desc.colorAttachments[0].sourceRGBBlendFactor = .one
+        desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        desc.colorAttachments[0].alphaBlendOperation = .add
+        desc.colorAttachments[0].sourceAlphaBlendFactor = .zero
+        desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        desc.colorAttachments[1].pixelFormat = .rgba16Float
+        desc.colorAttachments[1].writeMask = []
         desc.depthAttachmentPixelFormat = .depth32Float
         return try device.makeRenderPipelineState(descriptor: desc)
     }

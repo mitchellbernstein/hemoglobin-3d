@@ -11,20 +11,21 @@
 namespace hemoglobin
 
 /// Shared terrain height function used by the terrain mesh, grass blades, wildflowers,
-/// and character ground contacts so nothing floats or sinks.
+/// and character ground contacts so nothing floats or sinks across the endless 180x180m meadow.
 @inline
 pub fn terrain_height(x: f32, z: f32) -> f32 {
     let n = noise.Noise { seed: 42u32 }
-    let gentle_roll = n.perlin2(x * 0.055f32 + 1.3f32, z * 0.055f32 - 0.7f32).value * 0.92f32
-    let detail = n.perlin2(x * 0.14f32 - 2.1f32, z * 0.14f32 + 3.4f32).value * 0.18f32
-    // Gentle sunlit hillside crest around z in [-1.8, 0.8], sloping smoothly down in foreground
-    // so foreground daisies and grass fill the bottom third for creamy DoF bokeh.
-    let crest = 0.56f32 * std.f32.exp(-((z + 0.55f32) * (z + 0.55f32) * 0.075f32 + x * x * 0.014f32))
-    let fg_drop = if z > 0.8f32 { -(z - 0.8f32) * 0.105f32 } else { 0.0f32 }
-    let back_slope = if z < -2.2f32 { -(-z - 2.2f32) * 0.065f32 } else { 0.0f32 }
-    let bowl_d = (x * x * 0.025f32 + z * z * 0.03f32)
+    let r = sqrt_pos(x * x + z * z)
+    let gentle_roll = n.perlin2(x * 0.052f32 + 1.3f32, z * 0.052f32 - 0.7f32).value * 0.76f32
+    let detail = n.perlin2(x * 0.14f32 - 2.1f32, z * 0.14f32 + 3.4f32).value * 0.16f32
+    // Gentle sunlit hillside crest around z in [-1.8, 0.8] transitioning into sweeping endless hills.
+    let crest = 0.54f32 * std.f32.exp(-((z + 0.55f32) * (z + 0.55f32) * 0.065f32 + x * x * 0.012f32))
+    let valley_dip = -0.30f32 * (1.0f32 - std.f32.exp(-(x * x + z * z) * 0.006f32))
+    let outer_mask = smoothstep_m(11.0f32, 50.0f32, r)
+    let outer_hills = n.perlin2(x * 0.022f32 + 3.1f32, z * 0.022f32 - 1.9f32).value * 2.3f32 * outer_mask
+    let bowl_d = x * x * 0.025f32 + z * z * 0.03f32
     let flat_mask = std.f32.clamp(bowl_d, 0.0f32, 1.0f32)
-    (gentle_roll + detail) * (0.28f32 + 0.72f32 * flat_mask) + crest + fg_drop + back_slope
+    (gentle_roll + detail) * (0.28f32 + 0.72f32 * flat_mask) + crest + valley_dip + outer_hills
 }
 
 /// Finite-difference surface normal for `terrain_height(x, z)`.
@@ -242,75 +243,100 @@ priv fn value_noise_m(px: f32, py: f32) -> f32 {
     ab + (cd - ab) * sy
 }
 
-/// Deterministic world-space height for the 360-degree ridged-multifractal alpine mountain ring.
-/// Shared 1:1 with the JS preview mirror so geometry never shifts on zoom or orbit.
+/// Deterministic world-space height for a 360-degree, 3-range ridged-multifractal alpine amphitheater.
+/// Uses quintic gradient Perlin (`noise.Noise`) with domain warp and glacial valley carving so peaks
+/// read sharply across zoom and full 360-degree orbit (`r = 56..266m`, 256x44 polar grid).
 pub fn mountain_ring_height(x: f32, z: f32, radial_t: f32) -> f32 {
-    let qx = x * 0.038f32 + 1.4f32
-    let qz = z * 0.038f32 - 0.9f32
-    let wx = (value_noise_m(qx * 1.15f32 + 2.3f32, qz * 1.15f32 + 7.1f32) - 0.5f32) * 0.70f32
-    let wz = (value_noise_m(qx * 1.15f32 + 6.4f32, qz * 1.15f32 + 1.9f32) - 0.5f32) * 0.70f32
+    let n_main = noise.Noise { seed: 73u32 }
+    let n_warp = noise.Noise { seed: 197u32 }
+
+    let qx = x * 0.0115f32 + 1.4f32
+    let qz = z * 0.0115f32 - 0.9f32
+    let wx = n_warp.perlin2(qx * 0.92f32 + 2.3f32, qz * 0.92f32 + 7.1f32).value * 0.85f32
+    let wz = n_warp.perlin2(qx * 0.92f32 + 6.4f32, qz * 0.92f32 + 1.9f32).value * 0.85f32
+
     let px = qx + wx
     let pz = qz + wz
-    let h = 0.0f32
+    let h_ridge = 0.0f32
     let amp = 1.0f32
     let weight = 1.0f32
     let norm_sum = 0.0f32
-    for _i in 0..4u32 {
-        let n = value_noise_m(px, pz) * 2.0f32 - 1.0f32
-        let r0 = 1.0f32 - std.f32.abs(n)
+    let h_low = 0.0f32
+    let h_mid = 0.0f32
+    for oct in 0..6u32 {
+        let pv = n_main.perlin2(px, pz).value * 1.45f32
+        let r0 = std.f32.clamp(1.0f32 - std.f32.abs(pv), 0.0f32, 1.0f32)
         let ridge = r0 * r0 * weight
-        weight = std.f32.clamp(ridge * 1.65f32, 0.35f32, 1.0f32)
-        h = h + ridge * amp
+        weight = std.f32.clamp(ridge * 1.75f32, 0.30f32, 1.0f32)
+        h_ridge = h_ridge + ridge * amp
         norm_sum = norm_sum + amp
-        let npx = px * 1.62f32 - pz * 1.24f32 + 4.7f32
-        let npz = px * 1.24f32 + pz * 1.62f32 + 2.3f32
+        if oct == 1u32 {
+            h_low = h_ridge / std.f32.max(norm_sum, 0.001f32)
+        }
+        if oct == 3u32 {
+            h_mid = h_ridge / std.f32.max(norm_sum, 0.001f32)
+        }
+        let npx = px * 1.68f32 - pz * 1.28f32 + 4.7f32
+        let npz = px * 1.28f32 + pz * 1.68f32 + 2.3f32
         px = npx
         pz = npz
         amp = amp * 0.48f32
     }
-    h = h / std.f32.max(norm_sum, 0.001f32)
+    let h_far = h_ridge / std.f32.max(norm_sum, 0.001f32)
+
+    // Glacial valley carving across mountain flanks.
+    let gully_raw = std.f32.abs(n_warp.perlin2(x * 0.028f32 - 4.1f32, z * 0.028f32 + 5.7f32).value)
+    let gully = smoothstep_m(0.0f32, 0.42f32, gully_raw)
+    let crag_mod = 0.72f32 + 0.28f32 * gully
 
     let r = sqrt_pos(x * x + z * z)
     let inv_r = 1.0f32 / std.f32.max(r, 1.0f32)
     let az = x * inv_r
-    let front_mask = smoothstep_m(0.25f32, -0.35f32, z * inv_r)
-    let valley = 1.0f32 - 0.56f32 * front_mask * std.f32.exp(-(az * az) * 5.2f32)
-    let side_peaks = 1.0f32 + 0.44f32 * std.f32.clamp((std.f32.abs(az) - 0.16f32) / 0.52f32, 0.0f32, 1.0f32)
-    let back_damp = 0.55f32 + 0.45f32 * front_mask
+    let front_mask = smoothstep_m(0.32f32, -0.35f32, z * inv_r)
+    let saddle = 1.0f32 - 0.48f32 * front_mask * std.f32.exp(-(az * az) * 5.8f32)
+    let far_saddle = 1.0f32 - 0.30f32 * front_mask * std.f32.exp(-(az * az) * 4.2f32)
+    let side_peaks = 1.0f32 + 0.36f32 * std.f32.clamp((std.f32.abs(az) - 0.18f32) / 0.56f32, 0.0f32, 1.0f32)
+    let back_damp = 0.62f32 + 0.38f32 * front_mask
 
-    let rise = smoothstep_m(0.05f32, 0.56f32, radial_t)
-    let alpine_y = -1.5f32 + (h * 14.5f32 * valley * side_peaks + 2.4f32 * valley) * rise * back_damp
-    let inner_tuck = terrain_height(x, z) - 1.15f32
-    let blend = smoothstep_m(0.0f32, 0.14f32, radial_t)
+    // Three concentric alpine ranges (foothills -> mid-alpine -> distant snow massif).
+    let env_foot = smoothstep_m(0.05f32, 0.24f32, radial_t) * (1.0f32 - 0.45f32 * smoothstep_m(0.32f32, 0.50f32, radial_t))
+    let env_mid = smoothstep_m(0.26f32, 0.54f32, radial_t) * (1.0f32 - 0.35f32 * smoothstep_m(0.64f32, 0.84f32, radial_t))
+    let env_far = smoothstep_m(0.56f32, 0.88f32, radial_t)
+
+    let y_foot = (3.5f32 + h_low * 11.5f32 * crag_mod) * env_foot * saddle
+    let y_mid = (5.0f32 + h_mid * 25.0f32 * crag_mod) * env_mid * saddle * side_peaks
+    let y_far = (6.0f32 + h_far * 38.0f32 * crag_mod) * env_far * far_saddle * side_peaks
+
+    let alpine_y = -1.8f32 + std.f32.max(y_foot, std.f32.max(y_mid, y_far)) * back_damp
+    let inner_tuck = terrain_height(x, z) - 2.2f32
+    let blend = smoothstep_m(0.0f32, 0.10f32, radial_t)
     inner_tuck + (alpine_y - inner_tuck) * blend
 }
 
 @inline
 priv fn mountain_radial_approx(x: f32, z: f32) -> f32 {
-    let rx = x / 115.0f32
-    let rz = z / 115.0f32
-    std.f32.clamp((sqrt_pos(rx * rx + rz * rz) - 0.165f32) / 0.835f32, 0.0f32, 1.0f32)
+    let r = sqrt_pos(x * x + z * z)
+    let u = std.f32.clamp((r - 56.0f32) / 210.0f32, 0.0f32, 1.0f32)
+    std.f32.pow(u, 1.0f32 / 1.55f32)
 }
 
-/// Build a continuous fixed world-space 360-degree alpine mountain ring surrounding the meadow.
+/// Build a continuous fixed world-space 360-degree 3-range alpine amphitheater (`r = 56..266m`).
 pub fn build_distant_hills(mut lib: MeshLibrary) -> MeshRange {
     let first_v = lib.vertices.len().to_u32()
     let first_i = lib.indices.len().to_u32()
     let aabb = math.Aabb.EMPTY
-    let segs_theta: u32 = 160u32
-    let segs_r: u32 = 28u32
-    let eps = 0.45f32
+    let segs_theta: u32 = 256u32
+    let segs_r: u32 = 44u32
+    let eps = 0.75f32
 
     for j in 0..(segs_r + 1u32) {
         let v = j.to_f32() / segs_r.to_f32()
-        let v2 = v * v
-        let rad_x = 20.5f32 + 94.5f32 * v2
-        let rad_z = 18.0f32 + 97.0f32 * v2
+        let rad = 56.0f32 + 210.0f32 * std.f32.pow(v, 1.55f32)
         for i in 0..(segs_theta + 1u32) {
             let u = i.to_f32() / segs_theta.to_f32()
             let theta = u * std.f32.TAU
-            let x = std.f32.cos(theta) * rad_x
-            let z = std.f32.sin(theta) * rad_z
+            let x = std.f32.cos(theta) * rad
+            let z = std.f32.sin(theta) * rad
             let y = mountain_ring_height(x, z, v)
 
             let rl = mountain_radial_approx(x - eps, z)
@@ -322,8 +348,8 @@ pub fn build_distant_hills(mut lib: MeshLibrary) -> MeshRange {
             let hd = mountain_ring_height(x, z - eps, rd)
             let hu = mountain_ring_height(x, z + eps, ru)
             let n = math.Vec3.new(hl - hr, 2.0f32 * eps, hd - hu).normalize_or_zero()
-            let elev_hint = std.f32.clamp((y + 1.0f32) / 14.0f32, 0.0f32, 1.0f32)
-            push_vert(mut lib, mut aabb, vertex_new(x, y, z, u, n.x, n.y, n.z, v, 0.0f32, 0.0f32, 0.0f32, elev_hint))
+            let elev_hint = std.f32.clamp((y + 1.0f32) / 46.0f32, 0.0f32, 1.0f32)
+            push_vert(mut lib, mut aabb, vertex_new(x, y, z, u, n.x, n.y, n.z, v, v, 0.0f32, 0.0f32, elev_hint))
         }
     }
 
@@ -712,11 +738,11 @@ pub fn build_cloud_character(mut lib: MeshLibrary) -> MeshRange {
 /// Construct the complete engine `MeshLibrary` containing all 9 procedural meshes.
 pub fn build_default_mesh_library() -> MeshLibrary {
     let lib = MeshLibrary {
-        vertices: Vec.with_capacity<Vertex3D>(8192u64),
-        indices: Vec.with_capacity<u32>(40960u64),
+        vertices: Vec.with_capacity<Vertex3D>(24576u64),
+        indices: Vec.with_capacity<u32>(131072u64),
         ranges: Vec.with_capacity<MeshRange>(MESH_COUNT.to_u64()),
     }
-    let r0 = build_meadow_terrain(mut lib, 72u32, 72u32, 44.0f32, 38.0f32)
+    let r0 = build_meadow_terrain(mut lib, 96u32, 96u32, 180.0f32, 180.0f32)
     let r1 = build_distant_hills(mut lib)
     let r2 = build_grass_blade(mut lib)
     let r3 = build_wildflower(mut lib)

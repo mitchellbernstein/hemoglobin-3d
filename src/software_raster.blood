@@ -747,7 +747,7 @@ pub fn render_meadow_image(scene: Scene, fb_frame: FrameBuffers) -> image.Image 
 
     let vp = camera_view_proj(scene.camera)
     let eye = camera_eye(scene.camera)
-    let sun = math.Vec3.new(0.54f32, 0.29f32, -0.79f32).normalize_or_zero()
+    let sun = math.Vec3.new(0.46f32, 0.23f32, -0.86f32).normalize_or_zero()
     let lights = fb_frame.point_lights.view_of()
 
     // 1. Distant misty hills.

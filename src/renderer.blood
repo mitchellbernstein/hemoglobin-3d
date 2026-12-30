@@ -144,7 +144,7 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
     let vp = camera_view_proj(scene.camera)
     let inv_vp = vp.try_inverse() ?? math.Mat4.IDENTITY
     let eye = camera_eye(scene.camera)
-    let sun_dir = math.Vec3.new(0.54f32, 0.29f32, -0.79f32).normalize_or_zero()
+    let sun_dir = math.Vec3.new(0.46f32, 0.23f32, -0.86f32).normalize_or_zero()
     let frustum = frustum_from_view_proj(vp)
 
     let cursor_rad = if scene.pointer_active == 1u32 && scene.cursor_hit == 1u32 {
@@ -154,7 +154,7 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
     }
     let pull_vec = if scene.cloud_drag_active == 1u32 && scene.cloud_drag_slot.to_u64() < scene.avatars.len() {
         let dav = scene.avatars[scene.cloud_drag_slot.to_u64()]
-        f4(dav.base_x, dav.current_y + 0.4f32, dav.base_z, 1.0f32 - scene.cloud_drag_morph * 0.65f32)
+        f4(dav.base_x, dav.current_y + 0.38f32, dav.base_z, 1.0f32 - scene.cloud_drag_morph * 0.75f32)
     } else {
         f4(0.0f32, 0.0f32, 0.0f32, 0.0f32)
     }
@@ -170,18 +170,18 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
         inv_vp_col2: vec4_to_f4(inv_vp.z_axis),
         inv_vp_col3: vec4_to_f4(inv_vp.w_axis),
         camera_pos_time: f4(eye.x, eye.y, eye.z, scene.time_sec),
-        sun_dir_intensity: f4(sun_dir.x, sun_dir.y, sun_dir.z, 1.65f32),
-        // Deep cobalt zenith + cleaner aerial haze coefficient.
-        sky_zenith_fog: f4(0.025f32, 0.105f32, 0.420f32, 0.011f32),
-        // Warm golden-peach horizon + bloom strength.
-        sky_horizon_bloom: f4(0.880f32, 0.640f32, 0.500f32, 0.52f32),
+        sun_dir_intensity: f4(sun_dir.x, sun_dir.y, sun_dir.z, 1.75f32),
+        // Deep cobalt-cerulean zenith + crisp alpine aerial haze coefficient.
+        sky_zenith_fog: f4(0.022f32, 0.148f32, 0.560f32, 0.0052f32),
+        // Luminous golden-apricot horizon + bloom strength.
+        sky_horizon_bloom: f4(1.080f32, 0.700f32, 0.420f32, 0.48f32),
         // Meadow bounce RGB + exposure.
-        ground_ambient_exposure: f4(0.120f32, 0.220f32, 0.080f32, 0.96f32),
+        ground_ambient_exposure: f4(0.140f32, 0.260f32, 0.085f32, 1.04f32),
         viewport_wind: f4(scene.viewport_w.to_f32(), scene.viewport_h.to_f32(), scene.wind_strength, light_count.to_f32()),
-        // Cool azure sky ambient fill RGB + z_near.
-        fog_color_near: f4(0.200f32, 0.380f32, 0.780f32, scene.camera.z_near),
+        // Vivid azure sky ambient fill RGB + z_near.
+        fog_color_near: f4(0.190f32, 0.420f32, 0.840f32, scene.camera.z_near),
         // Warm golden bloom tint RGB + z_far.
-        bloom_tint_far: f4(1.00f32, 0.95f32, 0.88f32, scene.camera.z_far),
+        bloom_tint_far: f4(1.00f32, 0.94f32, 0.84f32, scene.camera.z_far),
         cursor_world_radius: f4(scene.cursor_x, scene.cursor_y, scene.cursor_z, cursor_rad),
         cloud_pull_pos_morph: pull_vec,
     }
@@ -256,7 +256,9 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
         let av = scene.avatars[i]
         let pulse = 1.0f32 + 0.08f32 * std.f32.sin(scene.time_sec * 3.1f32 + av.phase)
         let talk_boost = 1.0f32 + 0.32f32 * av.talk_energy.x
-        let glow_int = av.glow_intensity * pulse * talk_boost * (1.0f32 - av.cloud_morph * 0.45f32)
+        let mt = std.f32.clamp((av.cloud_morph - 0.35f32) / 0.55f32, 0.0f32, 1.0f32)
+        let morph_light_keep = 1.0f32 - mt * mt * (3.0f32 - 2.0f32 * mt)
+        let glow_int = av.glow_intensity * pulse * talk_boost * morph_light_keep
         fb.point_lights.push(PointLight {
             pos_radius: f4(av.base_x, av.current_y + 0.42f32 * av.scale, av.base_z, av.glow_radius),
             color_intensity: f4(av.glow_r, av.glow_g, av.glow_b, glow_int),
@@ -327,7 +329,9 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
             let inst_idx = fb.mesh_instances.len().to_u32()
             let model = avatar_world_matrix(av)
             let pulse = 1.0f32 + 0.08f32 * std.f32.sin(scene.time_sec * 3.1f32 + av.phase)
-            let em_scale = av.glow_intensity * 0.42f32 * pulse * (1.0f32 + 0.25f32 * av.talk_energy.x)
+            let mt = std.f32.clamp((av.cloud_morph - 0.35f32) / 0.55f32, 0.0f32, 1.0f32)
+            let morph_em_keep = 1.0f32 - mt * mt * (3.0f32 - 2.0f32 * mt)
+            let em_scale = av.glow_intensity * 0.42f32 * pulse * (1.0f32 + 0.25f32 * av.talk_energy.x) * morph_em_keep
             push_world_mesh(
                 mut fb,
                 av.albedo_r, av.albedo_g, av.albedo_b, 0.22f32,
