@@ -24,9 +24,10 @@ pub fn terrain_height(x: f32, z: f32) -> f32 {
     let outer_mask = smoothstep_m(12.0f32, 42.0f32, r) * (1.0f32 - smoothstep_m(48.0f32, 76.0f32, r) * 0.45f32)
     let outer_hills = n.perlin2(x * 0.024f32 + 3.1f32, z * 0.024f32 - 1.9f32).value * 0.85f32 * outer_mask
     let basin_sweep = smoothstep_m(24.0f32, 60.0f32, r) * 1.10f32
+    let valley_flank = smoothstep_m(18.0f32, 56.0f32, std.f32.abs(x)) * 2.2f32
     let bowl_d = x * x * 0.025f32 + z * z * 0.03f32
     let flat_mask = std.f32.clamp(bowl_d, 0.0f32, 1.0f32)
-    (gentle_roll + detail) * (0.28f32 + 0.72f32 * flat_mask) + crest + valley_dip + outer_hills + basin_sweep
+    (gentle_roll + detail) * (0.28f32 + 0.72f32 * flat_mask) + crest + valley_dip + outer_hills + basin_sweep + valley_flank
 }
 
 /// Finite-difference surface normal for `terrain_height(x, z)`.
@@ -195,12 +196,250 @@ pub fn build_meadow_terrain(mut lib: MeshLibrary, grid_x: u32, grid_z: u32, widt
     }
 
     append_uv_grid_indices(mut lib, first_v, grid_z, grid_x)
+    append_valley_trees(mut lib, mut aabb)
     MeshRange {
         first_vertex: first_v,
         vertex_count: lib.vertices.len().to_u32() - first_v,
         first_index: first_i,
         index_count: lib.indices.len().to_u32() - first_i,
         local_aabb: aabb,
+    }
+}
+
+/// Helper: sample seamless ground elevation across meadow (`r < 44m`) and highland valley (`r >= 44m`).
+@inline
+priv fn valley_ground_y(x: f32, z: f32) -> f32 {
+    let r = sqrt_pos(x * x + z * z)
+    if r < 44.0f32 {
+        terrain_height(x, z)
+    } else {
+        mountain_ring_height(x, z, mountain_radial_approx(x, z))
+    }
+}
+
+/// Helper: append a tapered curving bark tube (trunk or limb) with `mat_id = 1.0`.
+priv fn append_tapered_limb(
+    mut lib: MeshLibrary,
+    mut aabb: math.Aabb,
+    bx: f32, by: f32, bz: f32,
+    height: f32,
+    lean_x: f32, lean_z: f32,
+    r_base: f32, r_top: f32,
+    sides: u32, rings: u32,
+    sway0: f32, sway1: f32,
+    phase: f32, tint: f32,
+) {
+    let base_v = lib.vertices.len().to_u32()
+    for j in 0..(rings + 1u32) {
+        let t = j.to_f32() / rings.to_f32()
+        let curve = t * t
+        let cx = bx + lean_x * curve
+        let cy = by + height * t
+        let cz = bz + lean_z * curve
+        let flare = if j == 0u32 { 1.34f32 } else { 1.0f32 }
+        let rad = (r_base + (r_top - r_base) * t) * flare
+        let sw = sway0 + (sway1 - sway0) * t
+        for i in 0..(sides + 1u32) {
+            let ang = (i.to_f32() / sides.to_f32()) * std.f32.TAU
+            let nx = std.f32.cos(ang)
+            let nz = std.f32.sin(ang)
+            let px = cx + nx * rad
+            let pz = cz + nz * rad
+            let n = math.Vec3.new(nx, 0.14f32, nz).normalize_or_zero()
+            push_vert(mut lib, mut aabb, vertex_new(px, cy, pz, sw, n.x, n.y, n.z, phase, tint, tint * 0.96f32, tint * 0.90f32, 1.0f32))
+        }
+    }
+    append_uv_grid_indices(mut lib, base_v, rings, sides)
+}
+
+/// Append a lush broadleaf oak/beech tree with blended crown normals (zero poly sphere seams).
+priv fn append_broadleaf_tree(
+    mut lib: MeshLibrary,
+    mut aabb: math.Aabb,
+    tx: f32, ty: f32, tz: f32,
+    h: f32,
+    phase: f32,
+    hue_var: f32,
+) {
+    let lean_x = std.f32.sin(phase * 1.7f32) * 0.06f32 * h
+    let lean_z = std.f32.cos(phase * 1.3f32) * 0.05f32 * h
+    let y0 = ty - 0.30f32
+    let trunk_h = h * 0.58f32 + 0.30f32
+    let tint_b = 0.88f32 + hue_var * 0.18f32
+    append_tapered_limb(mut lib, mut aabb, tx, y0, tz, trunk_h, lean_x, lean_z, h * 0.048f32, h * 0.020f32, 6u32, 4u32, 0.0f32, 0.42f32, phase, tint_b)
+
+    let fork_x = tx + lean_x * 0.62f32
+    let fork_y = ty + h * 0.38f32
+    let fork_z = tz + lean_z * 0.62f32
+    let l1_ang = phase * 2.1f32 + 0.4f32
+    let l2_ang = l1_ang + 2.35f32
+    append_tapered_limb(mut lib, mut aabb, fork_x, fork_y, fork_z, h * 0.25f32, std.f32.cos(l1_ang) * h * 0.18f32, std.f32.sin(l1_ang) * h * 0.18f32, h * 0.026f32, h * 0.012f32, 4u32, 2u32, 0.26f32, 0.62f32, phase, tint_b)
+    append_tapered_limb(mut lib, mut aabb, fork_x, fork_y + h * 0.03f32, fork_z, h * 0.22f32, std.f32.cos(l2_ang) * h * 0.16f32, std.f32.sin(l2_ang) * h * 0.16f32, h * 0.023f32, h * 0.011f32, 4u32, 2u32, 0.28f32, 0.64f32, phase, tint_b)
+
+    let c_cx = tx + lean_x * 0.88f32
+    let c_cy = ty + h * 0.72f32
+    let c_cz = tz + lean_z * 0.88f32
+    let stacks: u32 = 6u32
+    let slices: u32 = 10u32
+
+    for k in 0..8u32 {
+        let fk = k.to_f32()
+        let (ox, oy, oz, rx, ry, rz) = match k {
+            0u32 => ( 0.00f32,  0.14f32,  0.00f32, 0.34f32, 0.26f32, 0.32f32),
+            1u32 => (-0.23f32,  0.02f32,  0.09f32, 0.25f32, 0.20f32, 0.24f32),
+            2u32 => ( 0.24f32,  0.00f32, -0.07f32, 0.26f32, 0.21f32, 0.24f32),
+            3u32 => (-0.06f32, -0.04f32, -0.22f32, 0.24f32, 0.19f32, 0.23f32),
+            4u32 => ( 0.08f32, -0.05f32,  0.22f32, 0.24f32, 0.19f32, 0.22f32),
+            5u32 => (-0.14f32,  0.20f32, -0.10f32, 0.22f32, 0.19f32, 0.21f32),
+            6u32 => ( 0.15f32,  0.18f32,  0.11f32, 0.21f32, 0.18f32, 0.20f32),
+            _    => ( 0.02f32,  0.28f32, -0.02f32, 0.20f32, 0.16f32, 0.19f32),
+        }
+        let rot = phase * 1.4f32
+        let cr = std.f32.cos(rot)
+        let sr = std.f32.sin(rot)
+        let lx = c_cx + (ox * cr - oz * sr) * h
+        let ly = c_cy + oy * h
+        let lz = c_cz + (ox * sr + oz * cr) * h
+        let erx = rx * h
+        let ery = ry * h
+        let erz = rz * h
+        let base_v = lib.vertices.len().to_u32()
+        for j in 0..(stacks + 1u32) {
+            let v = j.to_f32() / stacks.to_f32()
+            let phi = v * std.f32.PI * 0.90f32
+            let sp = std.f32.sin(phi)
+            let cp = std.f32.cos(phi)
+            for i in 0..(slices + 1u32) {
+                let u = i.to_f32() / slices.to_f32()
+                let th = u * std.f32.TAU
+                let sx = sp * std.f32.cos(th)
+                let sy = cp
+                let sz = sp * std.f32.sin(th)
+                let puff = 1.0f32 + 0.11f32 * std.f32.sin(th * 3.0f32 + fk * 2.1f32 + phase) + 0.07f32 * std.f32.cos(phi * 4.0f32 - th * 2.0f32 + fk)
+                let px = lx + sx * erx * puff
+                let py = ly + sy * ery * puff
+                let pz = lz + sz * erz * puff
+                let ln = math.Vec3.new(sx, sy, sz).normalize_or_zero()
+                let cn = math.Vec3.new(px - c_cx, (py - (c_cy - h * 0.06f32)) * 1.15f32, pz - c_cz).normalize_or_zero()
+                let n = math.Vec3.new(cn.x * 0.72f32 + ln.x * 0.28f32, cn.y * 0.72f32 + ln.y * 0.28f32, cn.z * 0.72f32 + ln.z * 0.28f32).normalize_or_zero()
+                let sw = std.f32.clamp((py - ty) / std.f32.max(h, 0.5f32), 0.25f32, 1.05f32)
+                let ao = 0.72f32 + 0.28f32 * std.f32.clamp((py - (ty + h * 0.45f32)) / (h * 0.55f32), 0.0f32, 1.0f32)
+                push_vert(mut lib, mut aabb, vertex_new(px, py, pz, sw, n.x, n.y, n.z, phase + fk * 0.37f32, ao, hue_var, 0.5f32 + 0.5f32 * oy * 2.0f32, 2.0f32))
+            }
+        }
+        append_uv_grid_indices(mut lib, base_v, stacks, slices)
+    }
+}
+
+/// Append a graceful highland conifer with 4 drooping scalloped bough tiers (`mat_id = 3.0`).
+priv fn append_conifer_tree(
+    mut lib: MeshLibrary,
+    mut aabb: math.Aabb,
+    tx: f32, ty: f32, tz: f32,
+    h: f32,
+    phase: f32,
+    hue_var: f32,
+) {
+    let lean_x = std.f32.sin(phase * 1.9f32) * 0.025f32 * h
+    let lean_z = std.f32.cos(phase * 1.5f32) * 0.025f32 * h
+    let y0 = ty - 0.32f32
+    let tint_b = 0.84f32 + hue_var * 0.16f32
+    append_tapered_limb(mut lib, mut aabb, tx, y0, tz, h * 0.88f32 + 0.32f32, lean_x, lean_z, h * 0.040f32, h * 0.010f32, 5u32, 3u32, 0.0f32, 0.78f32, phase, tint_b)
+
+    let rings: u32 = 3u32
+    let sides: u32 = 7u32
+    for tier in 0..4u32 {
+        let ft = tier.to_f32()
+        let base_h = ty + h * (0.20f32 + ft * 0.18f32)
+        let tier_h = h * (0.36f32 - ft * 0.035f32)
+        let max_r = h * (0.26f32 - ft * 0.048f32)
+        let c_cx = tx + lean_x * (0.3f32 + ft * 0.2f32)
+        let c_cz = tz + lean_z * (0.3f32 + ft * 0.2f32)
+        let base_v = lib.vertices.len().to_u32()
+        for j in 0..(rings + 1u32) {
+            let v = j.to_f32() / rings.to_f32()
+            let r_base = max_r * (1.0f32 - v * 0.94f32)
+            let droop = (1.0f32 - v) * (1.0f32 - v) * (-0.06f32 * h)
+            let py_base = base_h + tier_h * v + droop
+            let sw = std.f32.clamp((py_base - ty) / std.f32.max(h, 0.5f32), 0.18f32, 1.05f32)
+            for i in 0..(sides + 1u32) {
+                let u = i.to_f32() / sides.to_f32()
+                let th = u * std.f32.TAU + ft * 0.55f32 + phase
+                let scallop = 1.0f32 + (1.0f32 - v) * (0.20f32 * std.f32.sin(th * 4.0f32 + ft * 1.9f32) + 0.10f32 * std.f32.cos(th * 7.0f32))
+                let rad = r_base * scallop
+                let sx = std.f32.cos(th)
+                let sz = std.f32.sin(th)
+                let px = c_cx + sx * rad
+                let pz = c_cz + sz * rad
+                let py = py_base - (1.0f32 - v) * 0.03f32 * h * std.f32.abs(std.f32.sin(th * 2.0f32))
+                let n = math.Vec3.new(sx * 0.72f32, 0.68f32 + v * 0.25f32, sz * 0.72f32).normalize_or_zero()
+                let ao = 0.66f32 + 0.34f32 * (v * 0.55f32 + ft * 0.15f32)
+                push_vert(mut lib, mut aabb, vertex_new(px, py, pz, sw, n.x, n.y, n.z, phase + ft * 0.45f32, ao, hue_var, v, 3.0f32))
+            }
+        }
+        append_uv_grid_indices(mut lib, base_v, rings, sides)
+    }
+}
+
+/// Scatter curated scenic groves of broadleaf oaks and highland conifers framing the valley flanks.
+/// Keeps `r < 14.5m` and the central vista corridor (`|x| < 10.5m, z in [-46, 4]`) completely clear.
+priv fn append_valley_trees(mut lib: MeshLibrary, mut aabb: math.Aabb) {
+    for idx in 0..40u32 {
+        let (tx, tz, h, species, ph, hue) = match idx {
+            // Left valley flank groves
+            0u32  => (-15.5f32, -13.0f32, 5.2f32, 0u32, 0.4f32, 0.25f32),
+            1u32  => (-18.4f32, -16.2f32, 6.4f32, 1u32, 1.1f32, 0.62f32),
+            2u32  => (-14.8f32, -19.5f32, 4.4f32, 1u32, 1.9f32, 0.40f32),
+            3u32  => (-22.0f32, -11.5f32, 5.8f32, 0u32, 2.4f32, 0.80f32),
+            4u32  => (-25.5f32, -18.5f32, 7.2f32, 1u32, 3.0f32, 0.30f32),
+            5u32  => (-29.0f32, -23.0f32, 6.0f32, 0u32, 3.7f32, 0.55f32),
+            6u32  => (-20.2f32, -27.5f32, 6.8f32, 1u32, 4.2f32, 0.72f32),
+            7u32  => (-16.8f32, -31.0f32, 5.6f32, 0u32, 4.9f32, 0.18f32),
+            8u32  => (-24.5f32, -35.5f32, 7.6f32, 1u32, 5.4f32, 0.48f32),
+            9u32  => (-32.5f32, -31.5f32, 8.2f32, 1u32, 6.0f32, 0.85f32),
+            10u32 => (-35.5f32, -14.0f32, 6.6f32, 0u32, 0.8f32, 0.38f32),
+            11u32 => (-38.0f32, -25.0f32, 8.4f32, 1u32, 1.5f32, 0.66f32),
+            12u32 => (-21.0f32,   2.5f32, 5.4f32, 0u32, 2.2f32, 0.44f32),
+            13u32 => (-27.0f32,   7.0f32, 6.2f32, 1u32, 2.9f32, 0.76f32),
+            // Right valley flank groves
+            14u32 => ( 15.8f32, -12.5f32, 5.5f32, 0u32, 0.7f32, 0.58f32),
+            15u32 => ( 19.2f32, -15.8f32, 6.8f32, 1u32, 1.4f32, 0.28f32),
+            16u32 => ( 14.5f32, -21.0f32, 4.8f32, 0u32, 2.1f32, 0.74f32),
+            17u32 => ( 23.0f32, -10.0f32, 6.1f32, 1u32, 2.8f32, 0.42f32),
+            18u32 => ( 26.8f32, -19.5f32, 7.0f32, 0u32, 3.3f32, 0.68f32),
+            19u32 => ( 30.2f32, -24.5f32, 7.8f32, 1u32, 4.0f32, 0.22f32),
+            20u32 => ( 19.5f32, -29.0f32, 6.4f32, 1u32, 4.6f32, 0.52f32),
+            21u32 => ( 17.0f32, -34.0f32, 5.8f32, 0u32, 5.1f32, 0.84f32),
+            22u32 => ( 25.5f32, -37.0f32, 7.4f32, 1u32, 5.7f32, 0.34f32),
+            23u32 => ( 34.0f32, -33.0f32, 8.6f32, 1u32, 6.2f32, 0.60f32),
+            24u32 => ( 36.5f32, -13.5f32, 6.9f32, 0u32, 1.0f32, 0.78f32),
+            25u32 => ( 40.0f32, -26.0f32, 8.0f32, 1u32, 1.8f32, 0.46f32),
+            26u32 => ( 22.0f32,   4.0f32, 5.6f32, 0u32, 2.5f32, 0.36f32),
+            27u32 => ( 28.5f32,   8.5f32, 6.6f32, 1u32, 3.2f32, 0.64f32),
+            // Mid-distant valley shoulders (climbing onto r = 44..66m hills)
+            28u32 => (-42.0f32, -41.0f32, 9.2f32, 1u32, 0.9f32, 0.20f32),
+            29u32 => (-30.0f32, -46.0f32, 8.4f32, 0u32, 1.7f32, 0.50f32),
+            30u32 => (-48.5f32, -28.0f32, 9.6f32, 1u32, 2.6f32, 0.72f32),
+            31u32 => ( 43.0f32, -42.5f32, 9.0f32, 1u32, 3.5f32, 0.30f32),
+            32u32 => ( 31.5f32, -47.0f32, 8.6f32, 0u32, 4.3f32, 0.80f32),
+            33u32 => ( 49.0f32, -29.5f32, 9.8f32, 1u32, 5.2f32, 0.44f32),
+            // Rear orbit hillside groves
+            34u32 => (-22.0f32,  24.0f32, 6.4f32, 0u32, 0.6f32, 0.38f32),
+            35u32 => (-16.5f32,  32.0f32, 7.2f32, 1u32, 1.6f32, 0.68f32),
+            36u32 => ( -2.5f32,  36.0f32, 6.8f32, 0u32, 2.7f32, 0.24f32),
+            37u32 => ( 15.0f32,  29.5f32, 7.4f32, 1u32, 3.8f32, 0.56f32),
+            38u32 => ( 24.5f32,  22.5f32, 6.2f32, 0u32, 4.8f32, 0.82f32),
+            _     => (  8.5f32,  41.0f32, 7.8f32, 1u32, 5.9f32, 0.48f32),
+        }
+        let r = sqrt_pos(tx * tx + tz * tz)
+        if r < 14.5f32 { continue }
+        if std.f32.abs(tx) < 10.5f32 && tz < 4.0f32 && tz > -46.0f32 { continue }
+        let ty = valley_ground_y(tx, tz)
+        if species == 0u32 {
+            append_broadleaf_tree(mut lib, mut aabb, tx, ty, tz, h, ph, hue)
+        } else {
+            append_conifer_tree(mut lib, mut aabb, tx, ty, tz, h, ph, hue)
+        }
     }
 }
 
@@ -293,20 +532,22 @@ pub fn mountain_ring_height(x: f32, z: f32, radial_t: f32) -> f32 {
     let inv_r = 1.0f32 / std.f32.max(r, 1.0f32)
     let az = x * inv_r
     let front_mask = smoothstep_m(0.32f32, -0.35f32, z * inv_r)
-    let saddle_foot = 1.0f32 - 0.34f32 * front_mask * std.f32.exp(-(az * az) * 4.5f32)
-    let saddle = 1.0f32 - 0.44f32 * front_mask * std.f32.exp(-(az * az) * 5.2f32)
-    let far_saddle = 1.0f32 - 0.30f32 * front_mask * std.f32.exp(-(az * az) * 4.0f32)
-    let side_peaks = 1.0f32 + 0.28f32 * std.f32.clamp((std.f32.abs(az) - 0.18f32) / 0.56f32, 0.0f32, 1.0f32)
+    let pass = front_mask * std.f32.exp(-(az * az) * 4.2f32)
+    let saddle_foot = 1.0f32 - 0.45f32 * pass
+    let saddle = 1.0f32 - 0.58f32 * pass
+    let far_saddle = 1.0f32 - 0.40f32 * pass
+    let side_peaks = (1.0f32 + 0.95f32 * smoothstep_m(0.18f32, 0.78f32, std.f32.abs(az)) * (0.55f32 + 0.45f32 * front_mask))
+        * (1.0f32 + 0.18f32 * std.f32.sin(az * 3.2f32 + 0.8f32))
     let back_damp = 0.68f32 + 0.32f32 * front_mask
 
-    // Three concentric rolling highland ranges rising smoothly out of the meadow floor.
+    // Three concentric sweeping highland valley ranges rising smoothly out of the meadow floor.
     let env_foot = smoothstep_m(0.015f32, 0.24f32, radial_t) * (1.0f32 - 0.42f32 * smoothstep_m(0.34f32, 0.54f32, radial_t))
     let env_mid = smoothstep_m(0.24f32, 0.52f32, radial_t) * (1.0f32 - 0.35f32 * smoothstep_m(0.64f32, 0.84f32, radial_t))
     let env_far = smoothstep_m(0.54f32, 0.86f32, radial_t)
 
-    let y_foot = (1.6f32 + h_low * 5.2f32 * crag_mod) * env_foot * saddle_foot
-    let y_mid = (3.2f32 + h_mid * 10.5f32 * crag_mod) * env_mid * saddle * side_peaks
-    let y_far = (4.8f32 + h_far * 16.5f32 * crag_mod) * env_far * far_saddle * side_peaks
+    let y_foot = (2.2f32 + h_low * 7.8f32 * crag_mod) * env_foot * saddle_foot * (0.85f32 + 0.35f32 * side_peaks)
+    let y_mid = (5.0f32 + h_mid * 18.5f32 * crag_mod) * env_mid * saddle * side_peaks
+    let y_far = (8.5f32 + h_far * 29.0f32 * crag_mod) * env_far * far_saddle * side_peaks
 
     let mtn_rise = std.f32.max(y_foot, std.f32.max(y_mid, y_far)) * back_damp
     let base_blend = 1.0f32 - smoothstep_m(0.28f32, 0.55f32, radial_t)
@@ -740,8 +981,8 @@ pub fn build_cloud_character(mut lib: MeshLibrary) -> MeshRange {
 /// Construct the complete engine `MeshLibrary` containing all 9 procedural meshes.
 pub fn build_default_mesh_library() -> MeshLibrary {
     let lib = MeshLibrary {
-        vertices: Vec.with_capacity<Vertex3D>(26624u64),
-        indices: Vec.with_capacity<u32>(147456u64),
+        vertices: Vec.with_capacity<Vertex3D>(50000u64),
+        indices: Vec.with_capacity<u32>(270000u64),
         ranges: Vec.with_capacity<MeshRange>(MESH_COUNT.to_u64()),
     }
     let r0 = build_meadow_terrain(mut lib, 96u32, 96u32, 116.0f32, 116.0f32)

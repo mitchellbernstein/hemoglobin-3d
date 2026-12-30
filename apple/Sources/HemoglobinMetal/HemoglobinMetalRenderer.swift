@@ -816,7 +816,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
         encoder.setRenderPipelineState(lowCloudPipeline)
         encoder.setDepthStencilState(skyDepthState)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 7)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 10)
 
         encoder.setRenderPipelineState(particlePipeline)
         encoder.setDepthStencilState(skyDepthState)

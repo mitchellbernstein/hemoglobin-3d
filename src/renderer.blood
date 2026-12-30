@@ -40,8 +40,8 @@ pub fn frame_buffers_new(max_grass_and_flowers: u32, max_entities: u32) -> Frame
         stats: stats_zero(),
         mesh_instances: Vec.with_capacity<MeshInstance>(cap_av.to_u64() + 8u64),
         grass_instances: Vec.with_capacity<GrassInstance>(max_grass_and_flowers.to_u64()),
-        point_lights: Vec.with_capacity<PointLight>(cap_av.to_u64()),
-        draw_commands: Vec.with_capacity<DrawCommand>(64u64),
+        point_lights: Vec.with_capacity<PointLight>(MAX_DYNAMIC_LIGHTS.to_u64()),
+        draw_commands: Vec.with_capacity<DrawCommand>(cap_av.to_u64() + 16u64),
         screen_anchors: Vec.with_capacity<ScreenAnchor>(cap_av.to_u64()),
         sort_keys: Vec.with_capacity<u32>(cap_av.to_u64() + 8u64),
     }
@@ -154,12 +154,22 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
     }
     let pull_vec = if scene.cloud_drag_active == 1u32 && scene.cloud_drag_slot.to_u64() < scene.avatars.len() {
         let dav = scene.avatars[scene.cloud_drag_slot.to_u64()]
-        f4(
-            dav.base_x,
-            dav.current_y + 0.38f32,
-            dav.base_z,
-            1.0f32 + (scene.cloud_drag_cloud_idx * 2u32).to_f32() + std.f32.clamp(dav.cloud_morph, 0.04f32, 0.995f32),
-        )
+        if scene.cloud_drag_snapped == 0u32 {
+            f4(
+                dav.base_x,
+                dav.current_y + 0.48f32,
+                dav.base_z,
+                1.0f32 + (scene.cloud_drag_cloud_idx * 2u32).to_f32() + std.f32.clamp(dav.cloud_morph, 0.04f32, 0.995f32),
+            )
+        } else {
+            let rec_t = std.f32.clamp(scene.cloud_recoil_timer, 0.02f32, 0.995f32)
+            f4(
+                dav.base_x,
+                dav.current_y + 0.48f32,
+                dav.base_z,
+                21.0f32 + (scene.cloud_recoil_idx * 2u32).to_f32() + rec_t,
+            )
+        }
     } else {
         let best_m = 0.02f32
         let bx = 0.0f32
@@ -171,19 +181,28 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
             if av.cloud_morph > best_m {
                 best_m = av.cloud_morph
                 bx = av.base_x
-                by = av.current_y + 0.42f32
+                by = av.current_y + 0.50f32
                 bz = av.base_z
                 found = true
             }
         }
-        if found {
+        if scene.cloud_recoil_timer > 0.01f32 {
+            let rec_t = std.f32.clamp(scene.cloud_recoil_timer, 0.02f32, 0.995f32)
+            f4(
+                if found { bx } else { 0.0f32 },
+                if found { by } else { -100.0f32 },
+                if found { bz } else { 0.0f32 },
+                21.0f32 + (scene.cloud_recoil_idx * 2u32).to_f32() + rec_t,
+            )
+        } else if found {
             f4(bx, by, bz, std.f32.clamp(best_m, 0.02f32, 1.0f32))
         } else {
             f4(0.0f32, 0.0f32, 0.0f32, 0.0f32)
         }
     }
 
-    let light_count = scene.avatars.len().to_u32()
+    let av_count = scene.avatars.len()
+    let light_count = std.num.min(av_count.to_u32(), MAX_DYNAMIC_LIGHTS)
     fb.uniforms = FrameUniforms {
         vp_col0: vec4_to_f4(vp.x_axis),
         vp_col1: vec4_to_f4(vp.y_axis),
@@ -211,7 +230,7 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
     }
 
     let total_triangles: u32 = 0u32
-    let total_entities: u32 = 2u32 + light_count
+    let total_entities: u32 = 2u32 + av_count.to_u32()
     let visible_entities: u32 = 0u32
     let culled_entities: u32 = 0u32
 
@@ -274,8 +293,7 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
     visible_entities = visible_entities + 1u32
     total_triangles = total_triangles + ter_r.index_count / 3u32
 
-    // Collect dynamic point lights and character instances + projected speech bubble anchors.
-    let av_count = scene.avatars.len()
+    // Collect dynamic point lights (capped at MAX_DYNAMIC_LIGHTS = 16: 4 originals + 12 newest) and anchors for all avatars.
     for i in 0..av_count {
         let av = scene.avatars[i]
         let pulse = 1.0f32 + 0.08f32 * std.f32.sin(scene.time_sec * 3.1f32 + av.phase)
@@ -283,10 +301,13 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
         let mt = std.f32.clamp((av.cloud_morph - 0.35f32) / 0.55f32, 0.0f32, 1.0f32)
         let morph_light_keep = 1.0f32 - mt * mt * (3.0f32 - 2.0f32 * mt)
         let glow_int = av.glow_intensity * pulse * talk_boost * morph_light_keep
-        fb.point_lights.push(PointLight {
-            pos_radius: f4(av.base_x, av.current_y + 0.42f32 * av.scale, av.base_z, av.glow_radius),
-            color_intensity: f4(av.glow_r, av.glow_g, av.glow_b, glow_int),
-        })
+        let emit_light = av_count <= MAX_DYNAMIC_LIGHTS.to_u64() || i < 4u64 || i >= av_count - 12u64
+        if emit_light {
+            fb.point_lights.push(PointLight {
+                pos_radius: f4(av.base_x, av.current_y + 0.42f32 * av.scale, av.base_z, av.glow_radius),
+                color_intensity: f4(av.glow_r, av.glow_g, av.glow_b, glow_int),
+            })
+        }
 
         let head_world = math.Vec3.new(av.base_x, av.current_y + 1.18f32 * av.scale, av.base_z)
         let (vis_head, sx, sy, ndc_z) = project_world_point(vp, head_world, scene.viewport_w, scene.viewport_h)

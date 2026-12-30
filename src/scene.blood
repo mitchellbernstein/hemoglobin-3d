@@ -9,7 +9,8 @@ pub const MEADOW_CHUNK_SIDE: u32 = 8u32
 pub const MEADOW_CHUNK_COUNT: u32 = 96u32
 
 /// Default grass, wildflower, and pre-allocated companion capacities.
-pub const MAX_AVATARS: u32 = 12u32
+pub const MAX_AVATARS: u32 = 48u32
+pub const MAX_DYNAMIC_LIGHTS: u32 = 16u32
 pub const DEFAULT_GRASS_COUNT: u32 = 30000u32
 pub const DEFAULT_FLOWER_COUNT: u32 = 4200u32
 
@@ -128,10 +129,10 @@ pub fn camera_rig_default(width: u32, height: u32) -> CameraRig {
     let h = if height == 0u32 { 720.0f32 } else { height.to_f32() }
     CameraRig {
         yaw: motion.rest(0.0f32),
-        pitch: motion.rest(0.068f32),
-        distance: motion.rest(8.4f32),
+        pitch: motion.rest(0.095f32),
+        distance: motion.rest(8.8f32),
         target_x: motion.rest(0.0f32),
-        target_y: motion.rest(0.90f32),
+        target_y: motion.rest(0.98f32),
         pointer_x: motion.rest(0.0f32),
         pointer_y: motion.rest(0.0f32),
         fov_y: 0.78f32,
@@ -185,10 +186,10 @@ pub fn camera_apply_step(mut cam: CameraRig, step: u32) {
     match step % 4u32 {
         0u32 => {
             motion.retarget(mut cam.yaw, 0.0f32)
-            motion.retarget(mut cam.pitch, 0.068f32)
-            motion.retarget(mut cam.distance, 8.4f32)
+            motion.retarget(mut cam.pitch, 0.095f32)
+            motion.retarget(mut cam.distance, 8.8f32)
             motion.retarget(mut cam.target_x, 0.0f32)
-            motion.retarget(mut cam.target_y, 0.90f32)
+            motion.retarget(mut cam.target_y, 0.98f32)
         }
         1u32 => {
             motion.retarget(mut cam.yaw, -0.06f32)
@@ -327,6 +328,12 @@ pub struct Scene {
     pub cloud_drag_slot: u32
     pub cloud_drag_cloud_idx: u32
     pub cloud_drag_morph: f32
+    pub cloud_drag_target_x: f32
+    pub cloud_drag_target_y: f32
+    pub cloud_drag_target_z: f32
+    pub cloud_drag_snapped: u32
+    pub cloud_recoil_idx: u32
+    pub cloud_recoil_timer: f32
     pub viewport_w: u32
     pub viewport_h: u32
     pub time_sec: f32
@@ -418,10 +425,10 @@ priv fn make_avatar(
 /// 2 = lime Bear (center), 3 = sapphire Droplet (right).
 pub fn default_trio_avatars() -> Vec<CharacterAvatar> {
     let out = Vec.with_capacity<CharacterAvatar>(MAX_AVATARS.to_u64())
-    out.push(make_avatar(0u32, ARCHETYPE_SPROUT, -1.65f32, -0.75f32, 0.28f32, 0.90f32, 0.2f32, 2.0f32, 0.16f32, 0.94f32, 0.44f32, 2.95f32, 2.6f32, 0.0f32, 2.4f32))
-    out.push(make_avatar(1u32, ARCHETYPE_STAR, -0.95f32, 0.45f32, 0.22f32, 0.94f32, 1.3f32, 2.3f32, 1.0f32, 0.32f32, 0.44f32, 3.15f32, 2.8f32, 1.0f32, 3.1f32))
-    out.push(make_avatar(2u32, ARCHETYPE_BLOB, 0.35f32, -0.50f32, -0.06f32, 1.02f32, 2.5f32, 2.1f32, 0.52f32, 0.96f32, 0.14f32, 3.05f32, 2.8f32, 0.0f32, 3.8f32))
-    out.push(make_avatar(3u32, ARCHETYPE_DROPLET, 2.05f32, -0.20f32, -0.34f32, 0.95f32, 3.7f32, 1.9f32, 0.14f32, 0.46f32, 1.0f32, 3.0f32, 2.7f32, 0.0f32, 4.4f32))
+    out.push(make_avatar(0u32, ARCHETYPE_SPROUT, -2.05f32, -0.82f32, 0.28f32, 1.18f32, 0.2f32, 2.0f32, 0.16f32, 0.94f32, 0.44f32, 2.95f32, 2.6f32, 0.0f32, 2.4f32))
+    out.push(make_avatar(1u32, ARCHETYPE_STAR, -1.05f32, 0.52f32, 0.22f32, 1.24f32, 1.3f32, 2.3f32, 1.0f32, 0.32f32, 0.44f32, 3.15f32, 2.8f32, 1.0f32, 3.1f32))
+    out.push(make_avatar(2u32, ARCHETYPE_BLOB, 0.48f32, -0.52f32, -0.06f32, 1.32f32, 2.5f32, 2.1f32, 0.52f32, 0.96f32, 0.14f32, 3.05f32, 2.8f32, 0.0f32, 3.8f32))
+    out.push(make_avatar(3u32, ARCHETYPE_DROPLET, 2.35f32, -0.18f32, -0.34f32, 1.25f32, 3.7f32, 1.9f32, 0.14f32, 0.46f32, 1.0f32, 3.0f32, 2.7f32, 0.0f32, 4.4f32))
     out
 }
 
@@ -449,9 +456,11 @@ pub fn scene_randomize_avatars(mut s: Scene, seed: u64) {
         let arch = (hash01(seed, i, 1u64) * 5.0f32).to_u32() % 5u32
         let col_idx = (hash01(seed, i, 2u64) * 10.0f32).to_u32() + i.to_u32() * 3u32
         let (cr, cg, cb) = avatar_palette_color(col_idx)
-        let sc = 0.86f32 + hash01(seed, i, 3u64) * 0.22f32
+        let sc = 1.12f32 + hash01(seed, i, 3u64) * 0.24f32
         s.avatars[i].archetype = arch
         s.avatars[i].scale = sc
+        s.avatars[i].radius = 0.45f32 * sc
+        s.avatars[i].mass = sc * sc * sc
         s.avatars[i].albedo_r = cr * 0.94f32
         s.avatars[i].albedo_g = cg * 0.94f32
         s.avatars[i].albedo_b = cb * 0.94f32
@@ -490,7 +499,7 @@ priv fn scene_spawn_slot_from_cloud(mut s: Scene, spawn_x: f32, spawn_y: f32, sp
     let arch = (hash01(h_seed, seq, 11u64) * 5.0f32).to_u32() % 5u32
     let pal = (hash01(h_seed, seq, 12u64) * 10.0f32).to_u32() + seq.to_u32()
     let (cr, cg, cb) = avatar_palette_color(pal)
-    let sc = 0.84f32 + hash01(h_seed, seq, 15u64) * 0.22f32
+    let sc = 1.12f32 + hash01(h_seed, seq, 15u64) * 0.24f32
 
     let cap = MAX_AVATARS.to_u64()
     let slot_idx: u32 = if s.avatars.len() < cap {
@@ -579,17 +588,20 @@ priv fn scene_spawn_slot_from_cloud(mut s: Scene, spawn_x: f32, spawn_y: f32, sp
     slot_idx
 }
 
-/// Deterministic sky-scale sculptural cumulus cloud centers shared identically with GPU shaders & JS mirror.
-/// Ordered strictly back-to-front from default `+Z` camera. Returns `(cx, cy, cz, rx, ry, rz)` for `idx in 0..6`.
+/// Deterministic sky-scale + overhead sculptural cumulus cloud centers shared identically with GPU shaders & JS mirror.
+/// Ordered strictly back-to-front from default `+Z` camera. Returns `(cx, cy, cz, rx, ry, rz)` for `idx in 0..9`.
 @inline
 pub fn hover_cloud_center(idx: u32, time_sec: f32) -> (f32, f32, f32, f32, f32, f32) {
-    let (bx, by, bz, rx, ry, rz, ph) = match idx % 6u32 {
-        0u32 => (-38.0f32, 14.2f32, -62.0f32, 11.0f32, 4.8f32, 6.8f32, 0.4f32),
-        1u32 => ( 39.5f32, 13.0f32, -60.0f32,  9.4f32, 4.3f32, 6.0f32, 1.3f32),
-        2u32 => (-15.0f32, 15.8f32, -54.0f32, 13.5f32, 6.0f32, 8.2f32, 2.2f32),
-        3u32 => ( 20.5f32, 14.8f32, -54.0f32, 11.5f32, 5.2f32, 7.2f32, 3.4f32),
-        4u32 => (  2.2f32, 11.4f32, -46.0f32,  8.8f32, 4.0f32, 5.8f32, 4.6f32),
-        _    => (  4.0f32, 16.5f32,  58.0f32, 12.5f32, 5.5f32, 7.8f32, 5.5f32),
+    let (bx, by, bz, rx, ry, rz, ph) = match idx % 9u32 {
+        0u32 => (-44.0f32, 17.0f32, -70.0f32, 12.5f32, 5.8f32, 8.2f32, 0.4f32),
+        1u32 => ( 46.0f32, 16.2f32, -68.0f32, 11.8f32, 5.5f32, 7.8f32, 1.3f32),
+        2u32 => (-23.5f32, 16.2f32, -62.0f32, 12.6f32, 6.0f32, 8.4f32, 2.2f32),
+        3u32 => ( 26.5f32, 15.6f32, -60.0f32, 12.2f32, 5.8f32, 8.2f32, 3.4f32),
+        4u32 => (  1.5f32, 11.8f32, -46.0f32,  8.8f32, 4.4f32, 5.8f32, 4.6f32),
+        5u32 => (  4.0f32, 17.0f32,  60.0f32, 13.5f32, 6.2f32, 8.8f32, 5.5f32),
+        6u32 => (-20.0f32, 23.0f32, -26.0f32, 10.0f32, 4.2f32, 7.0f32, 6.3f32),
+        7u32 => ( 22.0f32, 24.0f32, -20.0f32,  9.8f32, 4.0f32, 6.8f32, 7.2f32),
+        _    => ( -1.5f32, 26.5f32,   8.0f32, 12.0f32, 4.6f32, 8.2f32, 8.1f32),
     }
     let dx = std.f32.sin(time_sec * 0.14f32 + ph * 1.7f32) * 0.85f32
     let dy = std.f32.sin(time_sec * 0.32f32 + ph) * 0.30f32
@@ -598,13 +610,13 @@ pub fn hover_cloud_center(idx: u32, time_sec: f32) -> (f32, f32, f32, f32, f32, 
 
 priv fn pick_spaced_goal(s: Scene, seed_val: u64, skip_idx: u64, min_sep: f32) -> (f32, f32) {
     let n = s.avatars.len()
-    let best_x = (hash01(seed_val, skip_idx, 91u64) - 0.5f32) * 7.6f32
-    let best_z = -1.8f32 + hash01(seed_val, skip_idx, 92u64) * 3.3f32
+    let best_x = (hash01(seed_val, skip_idx, 91u64) - 0.5f32) * 13.2f32
+    let best_z = -3.0f32 + hash01(seed_val, skip_idx, 92u64) * 5.6f32
     let best_d2 = -1.0f32
     let min_sep2 = min_sep * min_sep
     for k in 0..4u64 {
-        let cx = (hash01(seed_val, skip_idx + k * 13u64, 91u64 + k * 2u64) - 0.5f32) * 7.6f32
-        let cz = -1.8f32 + hash01(seed_val, skip_idx + k * 17u64, 92u64 + k * 2u64) * 3.3f32
+        let cx = (hash01(seed_val, skip_idx + k * 13u64, 91u64 + k * 2u64) - 0.5f32) * 13.2f32
+        let cz = -3.0f32 + hash01(seed_val, skip_idx + k * 17u64, 92u64 + k * 2u64) * 5.6f32
         let nearest = 1.0e9f32
         for j in 0..n {
             if j == skip_idx { continue }
@@ -628,7 +640,7 @@ priv fn pick_spaced_goal(s: Scene, seed_val: u64, skip_idx: u64, min_sep: f32) -
 pub fn scene_spawn_from_cloud(mut s: Scene) -> u32 {
     let seq = s.spawn_seq + 1u64
     let h_seed = s.seed ^ (seq * 0x9E37_79B9u64)
-    let (gx, gz) = pick_spaced_goal(s, h_seed, 99u64, 1.45f32)
+    let (gx, gz) = pick_spaced_goal(s, h_seed, 99u64, 1.75f32)
     let spawn_x = gx * 0.55f32
     let spawn_y = 6.4f32
     let spawn_z = -5.2f32
@@ -638,7 +650,7 @@ pub fn scene_spawn_from_cloud(mut s: Scene) -> u32 {
 
 /// Build a seamless C-infinity radial meadow across 96 chunks (6 radial rings x 16 angular sectors).
 /// Every grass tuft and wildflower is sampled from a single continuous Cauchy-squared PDF
-/// `rho(r) ~ 1 / (1 + (r / R_c)^2)^2` with zero rectangular inner box or ring cliff.
+/// `rho(r) ~ 1 / (1 + (r / R_c)^2)^2` with Perlin height patch variation and zero rectangular cliff.
 pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Vec<GrassInstance>, Vec<MeadowChunk>) {
     let total = grass_count + flower_count
     let data = Vec.with_capacity<GrassInstance>(total.to_u64())
@@ -663,6 +675,7 @@ pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Ve
     let g_per = grass_count / chunk_total
     let f_per = flower_count / chunk_total
     let n_flw = noise.Noise { seed: 313u32 }
+    let n_grass = noise.Noise { seed: 521u32 }
 
     for ring in 0..rings {
         let u0 = ring.to_f32() * u_span
@@ -681,8 +694,10 @@ pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Ve
                 let px = std.f32.cos(ang) * rad
                 let pz = std.f32.sin(ang) * rad
                 let py = terrain_height(px, pz)
-                let fg_boost = if pz > -0.8f32 && rad < 9.0f32 { 0.12f32 } else { 0.0f32 }
-                let scale = 0.72f32 + hash01(seed, gi, 12u64) * 0.64f32 + fg_boost + std.f32.min(rad * 0.008f32, 0.24f32)
+                let fg_boost = if pz > -0.8f32 && rad < 9.0f32 { 0.04f32 } else { 0.0f32 }
+                let patch_h = n_grass.perlin2(px * 0.28f32 - 1.7f32, pz * 0.28f32 + 2.9f32).value * 0.5f32 + 0.5f32
+                let raw_sc = (0.42f32 + patch_h * 0.74f32) * (0.68f32 + hash01(seed, gi, 12u64) * 0.64f32)
+                let scale = raw_sc + fg_boost + std.f32.min(rad * 0.008f32, 0.24f32)
                 let lean_ang = hash01(seed, gi, 13u64) * std.f32.TAU
                 let lean_mag = 0.12f32 + hash01(seed, gi, 14u64) * 0.28f32
                 let phase = hash01(seed, gi, 15u64) * std.f32.TAU
@@ -691,7 +706,7 @@ pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Ve
                     dir_phase_kind: f4(std.f32.cos(lean_ang) * lean_mag, std.f32.sin(lean_ang) * lean_mag, phase, 0.0f32),
                 })
                 box_acc = box_acc.expand(math.Vec3.new(px, py, pz))
-                box_acc = box_acc.expand(math.Vec3.new(px, py + 0.56f32 * scale, pz))
+                box_acc = box_acc.expand(math.Vec3.new(px, py + 0.68f32 * scale, pz))
             }
 
             for k in 0..f_per {
@@ -731,7 +746,7 @@ pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Ve
                     }
                 }
                 let py = terrain_height(px, pz)
-                let scale = 0.62f32 + hash01(seed, fi, 22u64) * 0.50f32
+                let scale = 0.48f32 + hash01(seed, fi, 22u64) * 0.74f32
                 let lean_ang = hash01(seed, fi, 23u64) * std.f32.TAU
                 let phase = hash01(seed, fi, 24u64) * std.f32.TAU
                 let kind = if hash01(seed, fi, 25u64) > 0.78f32 { 2.0f32 } else { 1.0f32 }
@@ -740,7 +755,7 @@ pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Ve
                     dir_phase_kind: f4(std.f32.cos(lean_ang) * 0.2f32, std.f32.sin(lean_ang) * 0.2f32, phase, kind),
                 })
                 box_acc = box_acc.expand(math.Vec3.new(px, py, pz))
-                box_acc = box_acc.expand(math.Vec3.new(px, py + 0.44f32 * scale, pz))
+                box_acc = box_acc.expand(math.Vec3.new(px, py + 0.50f32 * scale, pz))
             }
 
             let count = data.len().to_u32() - start
@@ -789,13 +804,19 @@ pub fn scene_new(width: u32, height: u32, seed: u64, grass_count: u32, flower_co
         cursor_vx: 0.0f32,
         cursor_vz: 0.0f32,
         cloud_drag_active: 0u32,
-        cloud_drag_anchor_x: 0.0f32,
-        cloud_drag_anchor_y: 4.5f32,
-        cloud_drag_anchor_z: -48.0f32,
+        cloud_drag_anchor_x: 1.5f32,
+        cloud_drag_anchor_y: 11.8f32,
+        cloud_drag_anchor_z: -46.0f32,
         cloud_drag_ndc_start_y: 0.5f32,
         cloud_drag_slot: 0u32,
         cloud_drag_cloud_idx: 4u32,
         cloud_drag_morph: 0.0f32,
+        cloud_drag_target_x: 0.0f32,
+        cloud_drag_target_y: 11.8f32,
+        cloud_drag_target_z: -46.0f32,
+        cloud_drag_snapped: 0u32,
+        cloud_recoil_idx: 4u32,
+        cloud_recoil_timer: 0.0f32,
         viewport_w: if width == 0u32 { 1280u32 } else { width },
         viewport_h: if height == 0u32 { 720u32 } else { height },
         time_sec: 0.0f32,
@@ -999,27 +1020,27 @@ pub fn scene_set_pointer(mut s: Scene, nx: f32, ny: f32, down: u32) {
     }
 }
 
-/// Begin dragging one of the 6 sky-scale sculptural cumulus clouds to sculpt a companion.
+/// Begin dragging one of the 9 sky-scale and overhead cumulus clouds to sculpt a companion.
 /// Returns `1` if the ray hits a cloud region, `0` otherwise. Zero heap allocations.
 pub fn scene_cloud_drag_begin(mut s: Scene, nx: f32, ny: f32) -> u32 {
     let cx_ndc = std.f32.clamp(nx, -1.0f32, 1.0f32)
     let cy_ndc = std.f32.clamp(ny, -1.0f32, 1.0f32)
     let (ro, rd) = unproject_ray(s.camera, cx_ndc, cy_ndc)
 
-    // 1. Test ray-ellipsoid intersection against the 6 sky-scale cumulus clouds (1.28x generous hit radius).
+    // 1. Test ray-ellipsoid intersection against all 9 sky-scale & overhead cumulus clouds (1.28x hit radius).
     let best_t = 1.0e9f32
     let hit_low = false
     let hit_idx: u32 = 4u32
-    let hit_ax = 0.0f32
-    let hit_ay = 11.4f32
+    let hit_ax = 1.5f32
+    let hit_ay = 11.8f32
     let hit_az = -46.0f32
     let hit_rx = 8.8f32
-    let hit_ry = 4.0f32
+    let hit_ry = 4.4f32
     let hit_rz = 5.8f32
-    let hit_px = 0.0f32
-    let hit_py = 11.4f32
+    let hit_px = 1.5f32
+    let hit_py = 11.8f32
     let hit_pz = -46.0f32
-    for idx in 0..6u32 {
+    for idx in 0..9u32 {
         let (px, py, pz, rx, ry, rz) = hover_cloud_center(idx, s.time_sec)
         let ex = std.f32.max(rx * 1.28f32, 1.0f32)
         let ey = std.f32.max(ry * 1.28f32, 1.0f32)
@@ -1060,7 +1081,7 @@ pub fn scene_cloud_drag_begin(mut s: Scene, nx: f32, ny: f32) -> u32 {
         let mx = std.f32.clamp(hit_px, hit_ax - hit_rx * 0.85f32, hit_ax + hit_rx * 0.85f32)
         let my = std.f32.clamp(hit_py - 0.3f32, hit_ay - hit_ry * 0.75f32, hit_ay + hit_ry * 0.75f32)
         let mz = hit_pz
-        let (gx, gz) = pick_spaced_goal(s, s.seed ^ (s.spawn_seq + 1u64), 98u64, 1.45f32)
+        let (gx, gz) = pick_spaced_goal(s, s.seed ^ (s.spawn_seq + 1u64), 98u64, 1.75f32)
         let slot = scene_spawn_slot_from_cloud(mut s, mx, my, mz, gx, gz)
         s.avatars[slot.to_u64()].drop_t = 2.0f32
         s.avatars[slot.to_u64()].vel_x = 0.0f32
@@ -1072,8 +1093,12 @@ pub fn scene_cloud_drag_begin(mut s: Scene, nx: f32, ny: f32) -> u32 {
         s.cloud_drag_slot = slot
         s.cloud_drag_cloud_idx = hit_idx
         s.cloud_drag_anchor_x = hit_ax
-        s.cloud_drag_anchor_y = hit_ay - hit_ry * 0.32f32
-        s.cloud_drag_anchor_z = hit_az + hit_rz * 0.35f32
+        s.cloud_drag_anchor_y = hit_ay - hit_ry * 0.12f32
+        s.cloud_drag_anchor_z = hit_az + hit_rz * 0.18f32
+        s.cloud_drag_target_x = mx
+        s.cloud_drag_target_y = my
+        s.cloud_drag_target_z = mz
+        s.cloud_drag_snapped = 0u32
         s.cloud_drag_ndc_start_y = cy_ndc
         s.cloud_drag_morph = 0.0f32
         return 1u32
@@ -1089,16 +1114,16 @@ pub fn scene_cloud_drag_begin(mut s: Scene, nx: f32, ny: f32) -> u32 {
     }
     let hx = ro.x + rd.x * t_slab
     let hy = ro.y + rd.y * t_slab
-    let in_sky = std.f32.abs(hx) < 52.0f32 && hy > 6.5f32 && hy < 24.0f32
+    let in_sky = std.f32.abs(hx) < 58.0f32 && hy > 6.5f32 && hy < 28.0f32
     if !in_sky {
         return 0u32
     }
 
     let (acx, acy, acz, _arx, ary, arz) = hover_cloud_center(4u32, s.time_sec)
-    let mx = std.f32.clamp(hx, -46.0f32, 46.0f32)
+    let mx = std.f32.clamp(hx, -48.0f32, 48.0f32)
     let mz = -46.0f32
-    let my = std.f32.clamp(hy, 6.5f32, 22.0f32)
-    let (gx, gz) = pick_spaced_goal(s, s.seed ^ (s.spawn_seq + 1u64), 98u64, 1.45f32)
+    let my = std.f32.clamp(hy, 6.5f32, 24.0f32)
+    let (gx, gz) = pick_spaced_goal(s, s.seed ^ (s.spawn_seq + 1u64), 98u64, 1.75f32)
 
     let slot = scene_spawn_slot_from_cloud(mut s, mx, my, mz, gx, gz)
     s.avatars[slot.to_u64()].drop_t = 2.0f32
@@ -1111,14 +1136,18 @@ pub fn scene_cloud_drag_begin(mut s: Scene, nx: f32, ny: f32) -> u32 {
     s.cloud_drag_slot = slot
     s.cloud_drag_cloud_idx = 4u32
     s.cloud_drag_anchor_x = acx
-    s.cloud_drag_anchor_y = acy - ary * 0.32f32
-    s.cloud_drag_anchor_z = acz + arz * 0.35f32
+    s.cloud_drag_anchor_y = acy - ary * 0.12f32
+    s.cloud_drag_anchor_z = acz + arz * 0.18f32
+    s.cloud_drag_target_x = mx
+    s.cloud_drag_target_y = my
+    s.cloud_drag_target_z = mz
+    s.cloud_drag_snapped = 0u32
     s.cloud_drag_ndc_start_y = cy_ndc
     s.cloud_drag_morph = 0.0f32
     1u32
 }
 
-/// Pull the sculpted cloud tendril toward cursor `(nx, ny)`, progressively morphing only as dragged down.
+/// Pull the sculpted elastic cloud tendril toward cursor `(nx, ny)`, snapping free with parent recoil at pull >= 0.56.
 pub fn scene_cloud_drag_move(mut s: Scene, nx: f32, ny: f32) {
     if s.cloud_drag_active == 0u32 { return }
     let slot = s.cloud_drag_slot.to_u64()
@@ -1134,28 +1163,28 @@ pub fn scene_cloud_drag_move(mut s: Scene, nx: f32, ny: f32) {
     let target_z = s.cloud_drag_anchor_z + (-0.4f32 - s.cloud_drag_anchor_z) * z_t
     let denom = if rd.z < -0.08f32 { rd.z } else { -0.08f32 }
     let t = std.f32.clamp((target_z - ro.z) / denom, 1.5f32, 75.0f32)
-    let tx = std.f32.clamp(ro.x + rd.x * t, -46.0f32, 46.0f32)
-    let tz = std.f32.clamp(ro.z + rd.z * t, -66.0f32, 4.0f32)
+    let tx = std.f32.clamp(ro.x + rd.x * t, -48.0f32, 48.0f32)
+    let tz = std.f32.clamp(ro.z + rd.z * t, -68.0f32, 4.0f32)
     let min_y = terrain_height(tx, tz) - 0.04f32
-    let ty = std.f32.clamp(ro.y + rd.y * t, min_y, 24.0f32)
+    let ty = std.f32.clamp(ro.y + rd.y * t, min_y, 26.0f32)
 
-    let av = s.avatars[slot]
-    let vx = std.f32.clamp((tx - av.base_x) * 14.0f32, -8.0f32, 8.0f32)
-    let vy = std.f32.clamp((ty - av.current_y) * 14.0f32, -8.0f32, 8.0f32)
-    let vz = std.f32.clamp((tz - av.base_z) * 14.0f32, -8.0f32, 8.0f32)
+    s.cloud_drag_target_x = tx
+    s.cloud_drag_target_y = ty
+    s.cloud_drag_target_z = tz
 
-    // Stay 100% pure volumetric cloud for pull <= 0.32; condense smoothly into meadow.
-    let mp = std.f32.clamp((pull - 0.32f32) / 0.62f32, 0.0f32, 1.0f32)
+    if pull >= 0.56f32 && s.cloud_drag_snapped == 0u32 {
+        s.cloud_drag_snapped = 1u32
+        s.cloud_recoil_idx = s.cloud_drag_cloud_idx
+        s.cloud_recoil_timer = 1.0f32
+        s.avatars[slot].squash.v = 4.2f32
+        s.avatars[slot].vel_y = s.avatars[slot].vel_y - 1.8f32
+    }
+
+    // Stay pure elastic volumetric cloud for pull <= 0.34; condense smoothly once detached.
+    let mp = std.f32.clamp((pull - 0.34f32) / 0.60f32, 0.0f32, 1.0f32)
     let smooth_pull = mp * mp * (3.0f32 - 2.0f32 * mp)
-
-    s.avatars[slot].base_x = av.base_x + (tx - av.base_x) * 0.42f32
-    s.avatars[slot].current_y = av.current_y + (ty - av.current_y) * 0.42f32
-    s.avatars[slot].base_z = av.base_z + (tz - av.base_z) * 0.42f32
-    s.avatars[slot].vel_x = vx
-    s.avatars[slot].vel_y = vy
-    s.avatars[slot].vel_z = vz
     s.avatars[slot].cloud_morph = 1.0f32 - smooth_pull
-    s.avatars[slot].squash.v = std.f32.clamp(0.4f32 + smooth_pull * 1.8f32, -4.0f32, 4.0f32)
+    s.avatars[slot].squash.v = std.f32.clamp(0.4f32 + smooth_pull * 1.8f32, -4.0f32, 5.0f32)
     s.cloud_drag_morph = pull
 }
 
@@ -1164,13 +1193,17 @@ pub fn scene_cloud_drag_end(mut s: Scene) -> u32 {
     if s.cloud_drag_active == 0u32 {
         return s.avatars.len().to_u32()
     }
+    if s.cloud_drag_snapped == 0u32 {
+        s.cloud_recoil_idx = s.cloud_drag_cloud_idx
+        s.cloud_recoil_timer = 1.0f32
+    }
     s.cloud_drag_active = 0u32
     let slot = s.cloud_drag_slot.to_u64()
     if slot < s.avatars.len() {
         s.avatars[slot].drop_t = 0.0f32
-        let (gx, gz) = pick_spaced_goal(s, s.seed ^ s.spawn_seq, slot, 1.45f32)
+        let (gx, gz) = pick_spaced_goal(s, s.seed ^ s.spawn_seq, slot, 1.75f32)
         if s.cloud_drag_morph < 0.28f32 || s.avatars[slot].base_z < -9.0f32 {
-            let sx = std.f32.clamp(s.avatars[slot].base_x * 0.14f32, -3.5f32, 3.5f32)
+            let sx = std.f32.clamp(s.avatars[slot].base_x * 0.14f32, -4.2f32, 4.2f32)
             let sy = 6.0f32
             let sz = -4.8f32
             s.avatars[slot].base_x = sx
@@ -1184,8 +1217,8 @@ pub fn scene_cloud_drag_end(mut s: Scene) -> u32 {
             s.avatars[slot].cloud_morph = 1.0f32
         } else {
             s.avatars[slot].vel_y = std.f32.min(s.avatars[slot].vel_y, -1.5f32)
-            s.avatars[slot].goal_x = std.f32.clamp(s.avatars[slot].base_x, -4.4f32, 4.4f32)
-            s.avatars[slot].goal_z = std.f32.clamp(s.avatars[slot].base_z, -2.1f32, 1.9f32)
+            s.avatars[slot].goal_x = std.f32.clamp(s.avatars[slot].base_x, -6.4f32, 6.4f32)
+            s.avatars[slot].goal_z = std.f32.clamp(s.avatars[slot].base_z, -2.8f32, 2.4f32)
         }
     }
     s.avatars.len().to_u32()
@@ -1235,12 +1268,14 @@ pub fn scene_trigger_talk(mut s: Scene, character_idx: u32) {
 
 /// Strictly zero-allocation per-frame simulation update:
 /// - Raycast cursor against meadow terrain & stamp persistent malleable grass bend field
-/// - 2-substep real-time 3D soft-body creature physics (gravity, bounce, pass-through squishy collisions)
+/// - Elastic cloud-pull spring physics & parent cloud harmonic recoil decay
+/// - 2-substep real-time 3D soft-body creature physics (gravity, elastic bounce, spaced roaming)
 /// - Landing shockwaves, cursor poke impulses, cloud-morph condensation, spring damping
 pub fn scene_step(mut s: Scene, dt_raw: f32) {
     let dt = std.f32.clamp(dt_raw, 0.0f32, 0.05f32)
     s.time_sec = s.time_sec + dt
     s.frame_index = s.frame_index + 1u32
+    s.cloud_recoil_timer = std.f32.max(0.0f32, s.cloud_recoil_timer - dt * 0.78f32)
     camera_step(mut s.camera, dt)
 
     // 1. Update cursor world hit & velocity, then stamp into the malleable bend field.
@@ -1302,12 +1337,30 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
 
     // 2. Two-substep real-time 3D soft-body physics with elastic non-penetrating bounce collisions.
     for _sub in 0..2u32 {
-        // 2a. Autonomous wide spaced roaming, personal-space steering, cursor poke impulses, and cloud-morph decay.
+        // 2a. Elastic cloud-pull spring, wide spaced roaming, personal-space steering, cursor poke impulses.
         for i in 0..n {
             let av = s.avatars[i]
             if av.drop_t > 1.0f32 {
-                // Held actively by cloud-drag sculpting.
-                s.avatars[i].current_squash = std.f32.clamp(av.squash.x, 0.72f32, 1.38f32)
+                // Underdamped elastic spring-damper for tactile cloud-pull weight and bounce.
+                let k_sp = 62.0f32
+                let c_dp = 8.4f32
+                let ax = (s.cloud_drag_target_x - av.base_x) * k_sp - av.vel_x * c_dp
+                let ay = (s.cloud_drag_target_y - av.current_y) * k_sp - av.vel_y * c_dp
+                let az = (s.cloud_drag_target_z - av.base_z) * k_sp - av.vel_z * c_dp
+                let nvx = std.f32.clamp(av.vel_x + ax * sub_dt, -16.0f32, 16.0f32)
+                let nvy = std.f32.clamp(av.vel_y + ay * sub_dt, -16.0f32, 16.0f32)
+                let nvz = std.f32.clamp(av.vel_z + az * sub_dt, -16.0f32, 16.0f32)
+                let nbx = av.base_x + nvx * sub_dt
+                let nbz = av.base_z + nvz * sub_dt
+                let min_y = terrain_height(nbx, nbz) - 0.04f32
+                let nby = std.f32.max(min_y, av.current_y + nvy * sub_dt)
+                s.avatars[i].base_x = nbx
+                s.avatars[i].current_y = nby
+                s.avatars[i].base_z = nbz
+                s.avatars[i].vel_x = nvx
+                s.avatars[i].vel_y = nvy
+                s.avatars[i].vel_z = nvz
+                s.avatars[i].current_squash = std.f32.clamp(av.squash.x, 0.72f32, 1.42f32)
                 continue
             }
 
@@ -1317,7 +1370,7 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
             let gz = av.goal_z
             if next_timer <= 0.0f32 {
                 let rs = s.seed ^ (s.frame_index.to_u64() * 31u64) ^ i
-                let (ngx, ngz) = pick_spaced_goal(s, rs, i, 1.55f32)
+                let (ngx, ngz) = pick_spaced_goal(s, rs, i, 1.85f32)
                 gx = ngx
                 gz = ngz
                 next_timer = 2.4f32 + hash01(rs, i, 93u64) * 3.4f32
@@ -1373,7 +1426,7 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
                 let cdx = av.base_x - s.cursor_x
                 let cdz = av.base_z - s.cursor_z
                 let cd2 = cdx * cdx + cdz * cdz
-                if cd2 < 0.90f32 {
+                if cd2 < 1.15f32 {
                     let c_sp = sqrt_pos(s.cursor_vx * s.cursor_vx + s.cursor_vz * s.cursor_vz)
                     if c_sp > 0.65f32 {
                         vx = std.f32.clamp(vx + s.cursor_vx * 0.22f32 * sub_dt * 8.0f32, -5.5f32, 5.5f32)
@@ -1425,7 +1478,6 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
                         let w_i = m_j * inv_m_sum
                         let w_j = m_i * inv_m_sum
 
-                        // Immediate hard positional separation prevents clipping and clustering.
                         let pen = min_dist - d_xz
                         s.avatars[i].base_x = s.avatars[i].base_x - nx * pen * w_i
                         s.avatars[i].base_z = s.avatars[i].base_z - nz * pen * w_i
@@ -1465,11 +1517,10 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
                                 s.avatars[i].squash.v = std.f32.clamp(s.avatars[i].squash.v + 3.6f32, -7.0f32, 6.0f32)
                                 s.avatars[j].squash.v = std.f32.clamp(s.avatars[j].squash.v + 3.6f32, -7.0f32, 6.0f32)
 
-                                // Deflect roaming goals outward so bounced companions drift apart naturally.
-                                s.avatars[i].goal_x = std.f32.clamp(s.avatars[i].base_x - nx * 2.2f32, -4.4f32, 4.4f32)
-                                s.avatars[i].goal_z = std.f32.clamp(s.avatars[i].base_z - nz * 2.2f32, -2.1f32, 1.9f32)
-                                s.avatars[j].goal_x = std.f32.clamp(s.avatars[j].base_x + nx * 2.2f32, -4.4f32, 4.4f32)
-                                s.avatars[j].goal_z = std.f32.clamp(s.avatars[j].base_z + nz * 2.2f32, -2.1f32, 1.9f32)
+                                s.avatars[i].goal_x = std.f32.clamp(s.avatars[i].base_x - nx * 2.2f32, -6.4f32, 6.4f32)
+                                s.avatars[i].goal_z = std.f32.clamp(s.avatars[i].base_z - nz * 2.2f32, -2.8f32, 2.4f32)
+                                s.avatars[j].goal_x = std.f32.clamp(s.avatars[j].base_x + nx * 2.2f32, -6.4f32, 6.4f32)
+                                s.avatars[j].goal_z = std.f32.clamp(s.avatars[j].base_z + nz * 2.2f32, -2.8f32, 2.4f32)
                                 s.avatars[i].move_timer = std.f32.max(s.avatars[i].move_timer, 1.4f32)
                                 s.avatars[j].move_timer = std.f32.max(s.avatars[j].move_timer, 1.4f32)
                             }
@@ -1479,7 +1530,7 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
             }
         }
 
-        // 2c. Gravity, integration, elastic meadow bounds, terrain contact bounce, and jelly spring recovery.
+        // 2c. Gravity, integration, widened elastic meadow bounds, terrain contact bounce, and jelly spring recovery.
         for i in 0..n {
             if s.avatars[i].drop_t > 1.0f32 { continue }
             let av = s.avatars[i]
@@ -1492,10 +1543,10 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
             let vx = av.vel_x
             let vz = av.vel_z
 
-            if nx < -4.8f32 { nx = -4.8f32; vx = std.f32.abs(vx) * 0.65f32 }
-            if nx >  4.8f32 { nx =  4.8f32; vx = -std.f32.abs(vx) * 0.65f32 }
-            if nz < -2.5f32 { nz = -2.5f32; vz = std.f32.abs(vz) * 0.65f32 }
-            if nz >  2.3f32 { nz =  2.3f32; vz = -std.f32.abs(vz) * 0.65f32 }
+            if nx < -7.4f32 { nx = -7.4f32; vx = std.f32.abs(vx) * 0.65f32 }
+            if nx >  7.4f32 { nx =  7.4f32; vx = -std.f32.abs(vx) * 0.65f32 }
+            if nz < -3.6f32 { nz = -3.6f32; vz = std.f32.abs(vz) * 0.65f32 }
+            if nz >  3.2f32 { nz =  3.2f32; vz = -std.f32.abs(vz) * 0.65f32 }
 
             let gy = terrain_height(nx, nz) - 0.055f32
             let impact = av.impact_energy
@@ -1510,7 +1561,6 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
                 }
             }
 
-            // Jelly anisotropic squish spring recovery toward 1.0.
             let svx = av.squish_vx + (-36.0f32 * (av.squish_x - 1.0f32) - 6.5f32 * av.squish_vx) * sub_dt
             let svz = av.squish_vz + (-36.0f32 * (av.squish_z - 1.0f32) - 6.5f32 * av.squish_vz) * sub_dt
             let sqx = std.f32.clamp(av.squish_x + svx * sub_dt, 0.58f32, 1.42f32)
@@ -1557,16 +1607,16 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
         let av = s.avatars[i]
         let gy = terrain_height(av.base_x, av.base_z) - 0.055f32
         let height_above = av.current_y - gy
-        if height_above < 0.75f32 {
-            let weight = std.f32.clamp(1.0f32 - height_above / 0.75f32, 0.0f32, 1.0f32)
+        if height_above < 0.85f32 {
+            let weight = std.f32.clamp(1.0f32 - height_above / 0.85f32, 0.0f32, 1.0f32)
             stamp_bend_field(
                 mut s,
                 av.base_x,
                 av.base_z,
-                av.radius * 1.38f32,
+                av.radius * 1.45f32,
                 av.vel_x * 0.24f32 * weight,
                 av.vel_z * 0.24f32 * weight,
-                0.52f32 * weight,
+                0.56f32 * weight,
                 0.48f32 * weight,
                 0.0f32,
             )
@@ -1576,7 +1626,7 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
                 mut s,
                 av.base_x,
                 av.base_z,
-                1.70f32,
+                1.85f32,
                 0.0f32,
                 0.0f32,
                 0.55f32 * av.impact_energy,
