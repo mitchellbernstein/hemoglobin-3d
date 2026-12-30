@@ -6,7 +6,7 @@ test "all GPU ABI structs match exact 16-byte aligned sizes" {
     assert std.mem.size_of<MeshInstance>() == 112u64
     assert std.mem.size_of<GrassInstance>() == 32u64
     assert std.mem.size_of<PointLight>() == 32u64
-    assert std.mem.size_of<FrameUniforms>() == 256u64
+    assert std.mem.size_of<FrameUniforms>() == 288u64
     assert std.mem.size_of<DrawCommand>() == 32u64
     assert std.mem.size_of<ScreenAnchor>() == 32u64
     assert std.mem.size_of<EngineStats>() == 48u64

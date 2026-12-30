@@ -24,8 +24,13 @@ extern "C" {
 
 extern uint32_t hemo_anchor_count(uint64_t handle);
 extern uint32_t hemo_avatar_count(uint64_t handle);
+extern uint32_t hemo_bend_grid_dim(void);
+extern uint32_t hemo_cloud_drag_begin(uint64_t handle, float nx, float ny);
+extern uint32_t hemo_cloud_drag_end(uint64_t handle);
+extern void hemo_cloud_drag_move(uint64_t handle, float nx, float ny);
 extern uint32_t hemo_copy_anchor_colors(uint64_t handle, uint32_t *out_ptr, size_t out_len);
 extern uint32_t hemo_copy_anchors(uint64_t handle, float *out_ptr, size_t out_len);
+extern uint32_t hemo_copy_bend_field(uint64_t handle, uint32_t *out_ptr, size_t out_len);
 extern uint32_t hemo_copy_draw_commands(uint64_t handle, uint32_t *out_ptr, size_t out_len);
 extern uint32_t hemo_copy_frame_uniforms(uint64_t handle, float *out_ptr, size_t out_len);
 extern uint32_t hemo_copy_grass_instances(uint64_t handle, float *out_ptr, size_t out_len);
@@ -47,7 +52,7 @@ extern void hemo_randomize_avatars(uint64_t handle, uint64_t seed);
 extern void hemo_resize(uint64_t handle, uint32_t width, uint32_t height);
 extern void hemo_set_avatar(uint64_t handle, uint32_t idx, uint32_t archetype, uint32_t palette_idx);
 extern void hemo_set_onboarding_step(uint64_t handle, uint32_t step);
-extern void hemo_set_pointer(uint64_t handle, float nx, float ny, uint32_t _down);
+extern void hemo_set_pointer(uint64_t handle, float nx, float ny, uint32_t down);
 extern uint32_t hemo_spawn_from_cloud(uint64_t handle);
 extern void hemo_step(uint64_t handle, float dt);
 extern void hemo_trigger_talk(uint64_t handle, uint32_t character_idx);

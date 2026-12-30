@@ -61,3 +61,65 @@ test "cloud spawn and 60 roaming frames perform zero heap allocations" {
     assert scene.avatars.len() == 5u64
     assert fb.screen_anchors.len() == 5u64
 }
+
+@budget(max_heap_allocs: 0)
+priv fn hot_cursor_and_cloud_drag(mut scene: Scene, mut fb: FrameBuffers) {
+    scene_set_pointer(mut scene, 0.0f32, -0.38f32, 0u32)
+    scene_step(mut scene, 1.0f32 / 60.0f32)
+    scene_set_pointer(mut scene, 0.18f32, -0.34f32, 1u32)
+    scene_step(mut scene, 1.0f32 / 60.0f32)
+    let _ = scene_cloud_drag_begin(mut scene, 0.0f32, 0.36f32)
+    scene_cloud_drag_move(mut scene, 0.05f32, -0.10f32)
+    let _ = scene_cloud_drag_end(mut scene)
+    for _ in 0..30u64 {
+        scene_step(mut scene, 1.0f32 / 60.0f32)
+        compile_frame(scene, mut fb)
+    }
+}
+
+test "cursor grass brushing, soft-body overlap, and cloud drag perform zero heap allocations" {
+    let scene = scene_new(1280u32, 720u32, 42u64, 1024u32, 128u32)
+    let fb = frame_buffers_new(scene.grass_data.len().to_u32(), MAX_AVATARS)
+    scene_step(mut scene, 1.0f32 / 60.0f32)
+    compile_frame(scene, mut fb)
+
+    hot_cursor_and_cloud_drag(mut scene, mut fb)
+    assert scene.frame_index == 33u32
+    assert scene.avatars.len() >= 4u64
+}
+
+test "cursor sweep stamps persistent bend field and decays over time" {
+    let scene = scene_new(1280u32, 720u32, 42u64, 256u32, 32u32)
+    // Stamp outside avatar roaming bounds [-3.8, 3.8] x [-2.2, 2.0] to isolate decay from footsteps.
+    stamp_bend_field(mut scene, 6.5f32, 4.0f32, 1.2f32, 0.8f32, 0.2f32, 0.8f32, 0.9f32, 0.0f32)
+    let max_crush = 0.0f32
+    let peak_idx = 0u64
+    for i in 0..BEND_GRID_CELLS.to_u64() {
+        if scene.bend_crush[i] > max_crush {
+            max_crush = scene.bend_crush[i]
+            peak_idx = i
+        }
+    }
+    assert max_crush > 0.5f32
+
+    for _ in 0..120u64 {
+        scene_step(mut scene, 1.0f32 / 60.0f32)
+    }
+    assert scene.bend_crush[peak_idx] < max_crush * 0.2f32
+}
+
+test "overlapping avatars deform anisotropically and stay finite" {
+    let scene = scene_new(1280u32, 720u32, 42u64, 256u32, 32u32)
+    scene.avatars[0].base_x = 0.0f32
+    scene.avatars[0].base_z = 0.0f32
+    scene.avatars[0].vel_x = 1.2f32
+    scene.avatars[1].base_x = 0.35f32
+    scene.avatars[1].base_z = 0.0f32
+    scene.avatars[1].vel_x = -1.2f32
+    scene_step(mut scene, 1.0f32 / 60.0f32)
+    scene_step(mut scene, 1.0f32 / 60.0f32)
+    assert scene.avatars[0].squish_x < 0.999f32
+    assert scene.avatars[1].squish_x < 0.999f32
+    assert scene.avatars[0].base_x > -3.8f32 && scene.avatars[0].base_x < 3.8f32
+}
+

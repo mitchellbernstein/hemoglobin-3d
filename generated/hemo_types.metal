@@ -66,8 +66,10 @@ struct FrameUniforms {
     float4 viewport_wind;
     float4 fog_color_near;
     float4 bloom_tint_far;
+    float4 cursor_world_radius;
+    float4 cloud_pull_pos_morph;
 };
-static_assert(sizeof(FrameUniforms) == 256, "FrameUniforms: size");
+static_assert(sizeof(FrameUniforms) == 288, "FrameUniforms: size");
 static_assert(alignof(FrameUniforms) == 16, "FrameUniforms: align");
 static_assert(__builtin_offsetof(FrameUniforms, vp_col0) == 0, "FrameUniforms.vp_col0: offset");
 static_assert(__builtin_offsetof(FrameUniforms, vp_col1) == 16, "FrameUniforms.vp_col1: offset");
@@ -85,6 +87,8 @@ static_assert(__builtin_offsetof(FrameUniforms, ground_ambient_exposure) == 192,
 static_assert(__builtin_offsetof(FrameUniforms, viewport_wind) == 208, "FrameUniforms.viewport_wind: offset");
 static_assert(__builtin_offsetof(FrameUniforms, fog_color_near) == 224, "FrameUniforms.fog_color_near: offset");
 static_assert(__builtin_offsetof(FrameUniforms, bloom_tint_far) == 240, "FrameUniforms.bloom_tint_far: offset");
+static_assert(__builtin_offsetof(FrameUniforms, cursor_world_radius) == 256, "FrameUniforms.cursor_world_radius: offset");
+static_assert(__builtin_offsetof(FrameUniforms, cloud_pull_pos_morph) == 272, "FrameUniforms.cloud_pull_pos_morph: offset");
 
 struct DrawCommand {
     uint mesh_id;

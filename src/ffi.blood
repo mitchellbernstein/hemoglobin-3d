@@ -76,14 +76,82 @@ pub fn hemo_step(handle: u64, dt: f32) {
     }
 }
 
-/// Update normalized pointer coordinates `[-1, 1]` for subtle camera parallax.
+/// Update normalized pointer coordinates `[-1, 1]` for camera parallax and live grass brushing.
+/// Pass `down = 2` on pointer leave to deactivate the grass cursor brush.
 @export("hemo_set_pointer")
-pub fn hemo_set_pointer(handle: u64, nx: f32, ny: f32, _down: u32) {
+pub fn hemo_set_pointer(handle: u64, nx: f32, ny: f32, down: u32) {
     if handle == 0u64 { return }
     let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
-        scene_set_pointer(mut inst.scene, nx, ny)
+        scene_set_pointer(mut inst.scene, nx, ny, down)
         1u32
     }
+}
+
+/// Begin dragging a cumulus cloud puff to sculpt a new glowing companion. Returns `1` on cloud hit.
+@export("hemo_cloud_drag_begin")
+pub fn hemo_cloud_drag_begin(handle: u64, nx: f32, ny: f32) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        let hit = scene_cloud_drag_begin(mut inst.scene, nx, ny)
+        if hit != 0u32 {
+            compile_frame(inst.scene, mut inst.fb)
+        }
+        hit
+    }
+    res ?? 0u32
+}
+
+/// Pull the sculpted cloud tendril toward normalized cursor `(nx, ny)`.
+@export("hemo_cloud_drag_move")
+pub fn hemo_cloud_drag_move(handle: u64, nx: f32, ny: f32) {
+    if handle == 0u64 { return }
+    let _ = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        scene_cloud_drag_move(mut inst.scene, nx, ny)
+        compile_frame(inst.scene, mut inst.fb)
+        1u32
+    }
+}
+
+/// Release the dragged cloud creature into real-time 3D soft-body physics. Returns live avatar count.
+@export("hemo_cloud_drag_end")
+pub fn hemo_cloud_drag_end(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        let count = scene_cloud_drag_end(mut inst.scene)
+        compile_frame(inst.scene, mut inst.fb)
+        count
+    }
+    res ?? 0u32
+}
+
+/// Return side length of the square persistent meadow grass bend field (`64`).
+@export("hemo_bend_grid_dim")
+pub fn hemo_bend_grid_dim() -> u32 {
+    BEND_GRID_DIM
+}
+
+/// Copy packed little-endian RGBA8 texels `(a<<24 | b<<16 | g<<8 | r)` for the 64x64 grass bend field.
+/// Channels: R = bend_x * 0.5 + 0.5, G = bend_z * 0.5 + 0.5, B = crush, A = fresh.
+@export("hemo_copy_bend_field")
+pub fn hemo_copy_bend_field(handle: u64, mut out: [u32]) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        let max_n = BEND_GRID_CELLS.to_u64()
+        let n = if out.len() < max_n { out.len() } else { max_n }
+        for i in 0..n {
+            let rx = std.f32.clamp(inst.scene.bend_x[i] * 0.5f32 + 0.5f32, 0.0f32, 1.0f32)
+            let gz = std.f32.clamp(inst.scene.bend_z[i] * 0.5f32 + 0.5f32, 0.0f32, 1.0f32)
+            let bc = std.f32.clamp(inst.scene.bend_crush[i], 0.0f32, 1.0f32)
+            let af = std.f32.clamp(inst.scene.bend_fresh[i], 0.0f32, 1.0f32)
+            let r = (rx * 255.0f32 + 0.5f32).to_u32()
+            let g = (gz * 255.0f32 + 0.5f32).to_u32()
+            let b = (bc * 255.0f32 + 0.5f32).to_u32()
+            let a = (af * 255.0f32 + 0.5f32).to_u32()
+            out[i] = (a << 24) | (b << 16) | (g << 8) | r
+        }
+        n.to_u32()
+    }
+    res ?? 0u32
 }
 
 /// Apply an orbit drag delta and zoom delta to the spring-damped camera rig.
@@ -160,10 +228,10 @@ pub fn hemo_avatar_count(handle: u64) -> u32 {
     res ?? 0u32
 }
 
-/// Copy `FrameUniforms` (16 x vec4 = 256B = 64 f32) into caller's float buffer. Returns floats written.
+/// Copy `FrameUniforms` (18 x vec4 = 288B = 72 f32) into caller's float buffer. Returns floats written.
 @export("hemo_copy_frame_uniforms")
 pub fn hemo_copy_frame_uniforms(handle: u64, mut out: [f32]) -> u32 {
-    if handle == 0u64 || out.len() < 64u64 { return 0u32 }
+    if handle == 0u64 || out.len() < 72u64 { return 0u32 }
     let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
         let u = inst.fb.uniforms
         out[0] = f4_x(u.vp_col0); out[1] = f4_y(u.vp_col0); out[2] = f4_z(u.vp_col0); out[3] = f4_w(u.vp_col0)
@@ -182,7 +250,9 @@ pub fn hemo_copy_frame_uniforms(handle: u64, mut out: [f32]) -> u32 {
         out[52] = f4_x(u.viewport_wind); out[53] = f4_y(u.viewport_wind); out[54] = f4_z(u.viewport_wind); out[55] = f4_w(u.viewport_wind)
         out[56] = f4_x(u.fog_color_near); out[57] = f4_y(u.fog_color_near); out[58] = f4_z(u.fog_color_near); out[59] = f4_w(u.fog_color_near)
         out[60] = f4_x(u.bloom_tint_far); out[61] = f4_y(u.bloom_tint_far); out[62] = f4_z(u.bloom_tint_far); out[63] = f4_w(u.bloom_tint_far)
-        64u32
+        out[64] = f4_x(u.cursor_world_radius); out[65] = f4_y(u.cursor_world_radius); out[66] = f4_z(u.cursor_world_radius); out[67] = f4_w(u.cursor_world_radius)
+        out[68] = f4_x(u.cloud_pull_pos_morph); out[69] = f4_y(u.cloud_pull_pos_morph); out[70] = f4_z(u.cloud_pull_pos_morph); out[71] = f4_w(u.cloud_pull_pos_morph)
+        72u32
     }
     res ?? 0u32
 }

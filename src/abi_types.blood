@@ -20,7 +20,7 @@ pub struct Vertex3D {
 /// Per-object instance data for terrain, hills, and stylized glowing characters (112 bytes).
 /// - `model_col0..3`: column-major 4x4 world matrix
 /// - `albedo_roughness`: (r, g, b, roughness)
-/// - `emissive_metallic`: (er * intensity, eg * intensity, eb * intensity, metallic)
+/// - `emissive_metallic`: (er * intensity, eg * intensity, eb * intensity, cloud_morph)
 /// - `params`: (glow_radius, fresnel_power, squash_y, entity_id_f)
 @repr(C)
 @derive(abi.C, abi.Metal, abi.Wgsl, Copy)
@@ -55,7 +55,7 @@ pub struct PointLight {
     pub color_intensity: simd<f32, 4>
 }
 
-/// Global per-frame uniform buffer (256 bytes, 16-byte aligned).
+/// Global per-frame uniform buffer (288 bytes, 16-byte aligned).
 @repr(C)
 @derive(abi.C, abi.Metal, abi.Wgsl, Copy)
 pub struct FrameUniforms {
@@ -75,6 +75,8 @@ pub struct FrameUniforms {
     pub viewport_wind: simd<f32, 4>
     pub fog_color_near: simd<f32, 4>
     pub bloom_tint_far: simd<f32, 4>
+    pub cursor_world_radius: simd<f32, 4>
+    pub cloud_pull_pos_morph: simd<f32, 4>
 }
 
 /// Pipeline kind tags stored in `DrawCommand.pipeline_kind`.

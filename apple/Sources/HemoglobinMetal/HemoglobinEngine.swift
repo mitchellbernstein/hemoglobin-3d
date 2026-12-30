@@ -101,7 +101,8 @@ public final class HemoglobinEngine {
     public static let meshInstanceFloatStride = 28 // 112 bytes / 4
     public static let grassInstanceFloatStride = 8 // 32 bytes / 4
     public static let pointLightFloatStride = 8    // 32 bytes / 4
-    public static let frameUniformFloatCount = 64  // 256 bytes / 4
+    public static let frameUniformFloatCount = 72  // 288 bytes / 4
+    public static let bendGridCells = 4096         // 64 x 64 RGBA8 texels
     public static let drawCommandU32Stride = 8     // 32 bytes / 4
     public static let anchorFloatStride = 8        // 32 bytes / 4
     public static let statsU32Count = 12           // 48 bytes / 4
@@ -215,6 +216,21 @@ public final class HemoglobinEngine {
         hemo_spawn_from_cloud(handle)
     }
 
+    public func cloudDragBegin(normalizedX nx: Float, normalizedY ny: Float) -> Bool {
+        hemo_cloud_drag_begin(handle, nx, ny) != 0
+    }
+
+    public func cloudDragMove(normalizedX nx: Float, normalizedY ny: Float) {
+        hemo_cloud_drag_move(handle, nx, ny)
+    }
+
+    @discardableResult
+    public func cloudDragEnd() -> UInt32 {
+        hemo_cloud_drag_end(handle)
+    }
+
+    @inline(__always) public var bendGridDim: Int { Int(hemo_bend_grid_dim()) }
+
     /// Recreate the Blood engine instance with new grass & wildflower counts (for live density toggles).
     public func recreate(grassCount: UInt32, flowerCount: UInt32, seed: UInt64 = 0xC213_504E_2026) throws {
         let created = hemo_create_ex(viewportWidth, viewportHeight, seed, grassCount, flowerCount)
@@ -241,6 +257,12 @@ public final class HemoglobinEngine {
     @inline(__always) public var avatarCount: Int { Int(hemo_avatar_count(handle)) }
 
     // MARK: - Zero-Copy Buffer Fills (Write Directly Into MTLBuffer.contents())
+
+    @discardableResult
+    @inline(__always)
+    public func copyBendField(into destination: UnsafeMutablePointer<UInt32>, u32Capacity: Int = bendGridCells) -> Int {
+        Int(hemo_copy_bend_field(handle, destination, u32Capacity))
+    }
 
     @discardableResult
     @inline(__always)

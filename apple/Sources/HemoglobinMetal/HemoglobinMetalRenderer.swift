@@ -72,12 +72,14 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     private var bloomTextureB: MTLTexture?
     private var dofTextureA: MTLTexture?
     private var dofTextureB: MTLTexture?
+    private var bendTexture: MTLTexture?
 
     // MARK: - Pre-Allocated CPU Scratch Buffers (Zero Per-Frame Heap Allocations)
 
     private var drawCommandCapacity = 64
     nonisolated(unsafe) private var drawCommandScratch: UnsafeMutablePointer<UInt32>
     nonisolated(unsafe) private let statsScratch: UnsafeMutablePointer<UInt32>
+    nonisolated(unsafe) private let bendScratch: UnsafeMutablePointer<UInt32>
     private var anchorCapacity = 16
     nonisolated(unsafe) private var anchorFloatScratch: UnsafeMutablePointer<Float>
     nonisolated(unsafe) private var anchorColorScratch: UnsafeMutablePointer<UInt32>
@@ -116,6 +118,8 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         self.drawCommandScratch.initialize(repeating: 0, count: 64 * Self.drawCommandStrideU32)
         self.statsScratch = .allocate(capacity: HemoglobinEngine.statsU32Count)
         self.statsScratch.initialize(repeating: 0, count: HemoglobinEngine.statsU32Count)
+        self.bendScratch = .allocate(capacity: HemoglobinEngine.bendGridCells)
+        self.bendScratch.initialize(repeating: 0x0000_8080, count: HemoglobinEngine.bendGridCells)
         self.anchorFloatScratch = .allocate(capacity: 16 * HemoglobinEngine.anchorFloatStride)
         self.anchorFloatScratch.initialize(repeating: 0, count: 16 * HemoglobinEngine.anchorFloatStride)
         self.anchorColorScratch = .allocate(capacity: 16)
@@ -210,6 +214,26 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             let lightCap = max(engine.pointLightCount + 8, 16)
             allocateRingSlots(meshCapacity: meshCap, grassCapacity: grassCap, lightCapacity: lightCap)
             ensureOffscreenTextures(width: Int(initialW), height: Int(initialH))
+            let bendDesc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba8Unorm,
+                width: 64,
+                height: 64,
+                mipmapped: false
+            )
+            bendDesc.usage = [.shaderRead]
+            #if os(macOS)
+            bendDesc.storageMode = device.hasUnifiedMemory ? .shared : .managed
+            #else
+            bendDesc.storageMode = .shared
+            #endif
+            bendTexture = device.makeTexture(descriptor: bendDesc)
+            bendTexture?.label = "Hemoglobin.BendField64"
+            bendTexture?.replace(
+                region: MTLRegionMake2D(0, 0, 64, 64),
+                mipmapLevel: 0,
+                withBytes: bendScratch,
+                bytesPerRow: 64 * 4
+            )
         }
 
         mtkView.delegate = self
@@ -218,6 +242,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     deinit {
         drawCommandScratch.deallocate()
         statsScratch.deallocate()
+        bendScratch.deallocate()
         anchorFloatScratch.deallocate()
         anchorColorScratch.deallocate()
     }
@@ -254,6 +279,24 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     public func spawnFromCloud() {
         guard let engine else { return }
         avatarCount = Int(engine.spawnFromCloud())
+    }
+
+    public func cloudDragBegin(normalizedX: Float, normalizedY: Float) -> Bool {
+        guard let engine else { return false }
+        let hit = engine.cloudDragBegin(normalizedX: normalizedX, normalizedY: normalizedY)
+        if hit {
+            avatarCount = engine.avatarCount
+        }
+        return hit
+    }
+
+    public func cloudDragMove(normalizedX: Float, normalizedY: Float) {
+        engine?.cloudDragMove(normalizedX: normalizedX, normalizedY: normalizedY)
+    }
+
+    public func cloudDragEnd() {
+        guard let engine else { return }
+        avatarCount = Int(engine.cloudDragEnd())
     }
 
     public func setDensity(grass: UInt32, flowers: UInt32) {
@@ -524,6 +567,15 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
                 floatCapacity: slot.lightCapacity * HemoglobinEngine.pointLightFloatStride
             )
         }
+        if let bendTexture {
+            engine.copyBendField(into: bendScratch, u32Capacity: HemoglobinEngine.bendGridCells)
+            bendTexture.replace(
+                region: MTLRegionMake2D(0, 0, 64, 64),
+                mipmapLevel: 0,
+                withBytes: bendScratch,
+                bytesPerRow: 64 * 4
+            )
+        }
 
         // Grow CPU draw command scratch only if command count exceeds initial budget.
         let cmdCount = engine.drawCommandCount
@@ -647,6 +699,9 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
         encoder.setFragmentBuffer(slot.uniformBuffer, offset: 0, index: 1)
         encoder.setFragmentBuffer(slot.pointLightBuffer, offset: 0, index: 4)
+        if let bendTexture {
+            encoder.setVertexTexture(bendTexture, index: 0)
+        }
 
         for i in 0..<commandCount {
             let base = i * Self.drawCommandStrideU32

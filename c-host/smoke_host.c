@@ -22,7 +22,7 @@ _Static_assert(sizeof(Vertex3D) == 12u * sizeof(float), "Vertex3D float stride")
 _Static_assert(sizeof(MeshInstance) == 28u * sizeof(float), "MeshInstance float stride");
 _Static_assert(sizeof(GrassInstance) == 8u * sizeof(float), "GrassInstance float stride");
 _Static_assert(sizeof(PointLight) == 8u * sizeof(float), "PointLight float stride");
-_Static_assert(sizeof(FrameUniforms) == 64u * sizeof(float), "FrameUniforms float stride");
+_Static_assert(sizeof(FrameUniforms) == 72u * sizeof(float), "FrameUniforms float stride");
 _Static_assert(sizeof(DrawCommand) == 8u * sizeof(uint32_t), "DrawCommand u32 stride");
 _Static_assert(sizeof(ScreenAnchor) == 8u * sizeof(float), "ScreenAnchor float stride");
 _Static_assert(sizeof(EngineStats) == 12u * sizeof(uint32_t), "EngineStats u32 stride");
@@ -155,13 +155,36 @@ int main(void) {
     }
 
     /* Frame uniforms. */
-    float uniforms[64];
-    uint32_t uniforms_copied = hemo_copy_frame_uniforms(handle, uniforms, 64u);
+    float uniforms[72];
+    uint32_t uniforms_copied = hemo_copy_frame_uniforms(handle, uniforms, 72u);
     check_no_trap("hemo_copy_frame_uniforms");
-    if (uniforms_copied != 64u) {
+    if (uniforms_copied != 72u) {
         fail_msg("frame uniform copy count mismatch");
     }
-    check_all_finite("frame_uniforms", uniforms, 64u);
+    check_all_finite("frame_uniforms", uniforms, 72u);
+
+    /* Bend field texture copy + cloud drag APIs. */
+    uint32_t bend_dim = hemo_bend_grid_dim();
+    check_no_trap("hemo_bend_grid_dim");
+    if (bend_dim != 64u) {
+        fail_msg("unexpected bend grid dim");
+    }
+    uint32_t *bend_texels = (uint32_t *)xmalloc((size_t)(bend_dim * bend_dim), sizeof(uint32_t));
+    uint32_t bend_copied = hemo_copy_bend_field(handle, bend_texels, (size_t)(bend_dim * bend_dim));
+    check_no_trap("hemo_copy_bend_field");
+    if (bend_copied != bend_dim * bend_dim) {
+        fail_msg("bend field copy count mismatch");
+    }
+    free(bend_texels);
+
+    uint32_t cloud_hit = hemo_cloud_drag_begin(handle, 0.0f, 0.36f);
+    check_no_trap("hemo_cloud_drag_begin");
+    if (cloud_hit != 0u) {
+        hemo_cloud_drag_move(handle, 0.04f, -0.05f);
+        check_no_trap("hemo_cloud_drag_move");
+        (void)hemo_cloud_drag_end(handle);
+        check_no_trap("hemo_cloud_drag_end");
+    }
 
     /* Query all dynamic per-frame counts after simulation. */
     uint32_t mesh_count = hemo_mesh_instance_count(handle);

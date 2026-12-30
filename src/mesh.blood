@@ -240,24 +240,55 @@ pub fn build_distant_hills(mut lib: MeshLibrary) -> MeshRange {
     }
 }
 
-/// Build a sleek tapered 5-vertex curved grass blade (3 triangles).
+/// Build a lush 3-blade splayed 4-level curved grass tuft (21 vertices, 45 indices).
+/// Vertex layout for shader deformation:
+/// - `pos_u`: (side_x, blade_len * s, side_z, phase_off)
+/// - `norm_v`: (nx, ny, nz, s) where `s` is in [0, 1]
+/// - `color`: (root_off_x, root_off_z, height_mult, 0.0)
 pub fn build_grass_blade(mut lib: MeshLibrary) -> MeshRange {
     let first_v = lib.vertices.len().to_u32()
     let first_i = lib.indices.len().to_u32()
     let aabb = math.Aabb.EMPTY
+    let blade_len = 0.44f32
 
-    // Base pair (v = 0)
-    push_vert(mut lib, mut aabb, vertex_new(-0.028f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.42f32, 0.907f32, 0.0f32, 0.04f32, 0.14f32, 0.02f32, 0.0f32))
-    push_vert(mut lib, mut aabb, vertex_new(0.028f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.42f32, 0.907f32, 0.0f32, 0.04f32, 0.14f32, 0.02f32, 0.0f32))
-    // Mid pair (v = 0.52) with slight forward curve
-    push_vert(mut lib, mut aabb, vertex_new(-0.017f32, 0.19f32, 0.025f32, 0.0f32, 0.0f32, 0.56f32, 0.828f32, 0.52f32, 0.11f32, 0.30f32, 0.04f32, 0.0f32))
-    push_vert(mut lib, mut aabb, vertex_new(0.017f32, 0.19f32, 0.025f32, 1.0f32, 0.0f32, 0.56f32, 0.828f32, 0.52f32, 0.11f32, 0.30f32, 0.04f32, 0.0f32))
-    // Tip vertex (v = 1.0)
-    push_vert(mut lib, mut aabb, vertex_new(0.0f32, 0.36f32, 0.072f32, 0.5f32, 0.0f32, 0.72f32, 0.694f32, 1.0f32, 0.24f32, 0.48f32, 0.08f32, 0.0f32))
+    for b in 0..3u32 {
+        let (rx, rz, yaw, h_mult, half_w, phase_off) = match b {
+            0u32 => (0.0f32, 0.0f32, 0.0f32, 1.05f32, 0.032f32, 0.0f32),
+            1u32 => (-0.048f32, -0.026f32, 2.08f32, 0.88f32, 0.028f32, 2.1f32),
+            _ => (0.046f32, 0.028f32, -2.15f32, 0.94f32, 0.029f32, 4.2f32),
+        }
+        let side_dx = std.f32.cos(yaw)
+        let side_dz = std.f32.sin(yaw)
+        let nx = -side_dz * 0.35f32
+        let nz = side_dx * 0.35f32
+        let base_v = lib.vertices.len().to_u32()
 
-    push_tri(mut lib, first_v, first_v + 1u32, first_v + 2u32)
-    push_tri(mut lib, first_v + 1u32, first_v + 3u32, first_v + 2u32)
-    push_tri(mut lib, first_v + 2u32, first_v + 3u32, first_v + 4u32)
+        // Level 0 (s = 0.0, w = 1.0)
+        let w0 = half_w * 1.0f32
+        push_vert(mut lib, mut aabb, vertex_new(-side_dx * w0, 0.0f32, -side_dz * w0, phase_off, nx, 0.85f32, nz, 0.0f32, rx, rz, h_mult, 0.0f32))
+        push_vert(mut lib, mut aabb, vertex_new( side_dx * w0, 0.0f32,  side_dz * w0, phase_off, nx, 0.85f32, nz, 0.0f32, rx, rz, h_mult, 0.0f32))
+
+        // Level 1 (s = 0.34, w = 0.82)
+        let s1 = 0.34f32
+        let w1 = half_w * 0.82f32
+        push_vert(mut lib, mut aabb, vertex_new(-side_dx * w1, blade_len * s1, -side_dz * w1, phase_off, nx, 0.89f32, nz, s1, rx, rz, h_mult, 0.0f32))
+        push_vert(mut lib, mut aabb, vertex_new( side_dx * w1, blade_len * s1,  side_dz * w1, phase_off, nx, 0.89f32, nz, s1, rx, rz, h_mult, 0.0f32))
+
+        // Level 2 (s = 0.68, w = 0.48)
+        let s2 = 0.68f32
+        let w2 = half_w * 0.48f32
+        push_vert(mut lib, mut aabb, vertex_new(-side_dx * w2, blade_len * s2, -side_dz * w2, phase_off, nx, 0.93f32, nz, s2, rx, rz, h_mult, 0.0f32))
+        push_vert(mut lib, mut aabb, vertex_new( side_dx * w2, blade_len * s2,  side_dz * w2, phase_off, nx, 0.93f32, nz, s2, rx, rz, h_mult, 0.0f32))
+
+        // Tip (s = 1.0)
+        push_vert(mut lib, mut aabb, vertex_new(0.0f32, blade_len, 0.0f32, phase_off, nx, 0.96f32, nz, 1.0f32, rx, rz, h_mult, 0.0f32))
+
+        push_tri(mut lib, base_v, base_v + 1u32, base_v + 2u32)
+        push_tri(mut lib, base_v + 1u32, base_v + 3u32, base_v + 2u32)
+        push_tri(mut lib, base_v + 2u32, base_v + 3u32, base_v + 4u32)
+        push_tri(mut lib, base_v + 3u32, base_v + 5u32, base_v + 4u32)
+        push_tri(mut lib, base_v + 4u32, base_v + 5u32, base_v + 6u32)
+    }
 
     MeshRange {
         first_vertex: first_v,
@@ -584,11 +615,11 @@ pub fn build_cloud_character(mut lib: MeshLibrary) -> MeshRange {
 /// Construct the complete engine `MeshLibrary` containing all 9 procedural meshes.
 pub fn build_default_mesh_library() -> MeshLibrary {
     let lib = MeshLibrary {
-        vertices: Vec.with_capacity<Vertex3D>(4096u64),
-        indices: Vec.with_capacity<u32>(16384u64),
+        vertices: Vec.with_capacity<Vertex3D>(8192u64),
+        indices: Vec.with_capacity<u32>(40960u64),
         ranges: Vec.with_capacity<MeshRange>(MESH_COUNT.to_u64()),
     }
-    let r0 = build_meadow_terrain(mut lib, 48u32, 48u32, 48.0f32, 42.0f32)
+    let r0 = build_meadow_terrain(mut lib, 72u32, 72u32, 44.0f32, 38.0f32)
     let r1 = build_distant_hills(mut lib)
     let r2 = build_grass_blade(mut lib)
     let r3 = build_wildflower(mut lib)

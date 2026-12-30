@@ -82,8 +82,10 @@ typedef struct FrameUniforms {
     blood_f32x4 viewport_wind;
     blood_f32x4 fog_color_near;
     blood_f32x4 bloom_tint_far;
+    blood_f32x4 cursor_world_radius;
+    blood_f32x4 cloud_pull_pos_morph;
 } FrameUniforms;
-_Static_assert(sizeof(FrameUniforms) == 256, "FrameUniforms: size");
+_Static_assert(sizeof(FrameUniforms) == 288, "FrameUniforms: size");
 _Static_assert(_Alignof(FrameUniforms) == 16, "FrameUniforms: align");
 _Static_assert(offsetof(FrameUniforms, vp_col0) == 0, "FrameUniforms.vp_col0: offset");
 _Static_assert(offsetof(FrameUniforms, vp_col1) == 16, "FrameUniforms.vp_col1: offset");
@@ -101,6 +103,8 @@ _Static_assert(offsetof(FrameUniforms, ground_ambient_exposure) == 192, "FrameUn
 _Static_assert(offsetof(FrameUniforms, viewport_wind) == 208, "FrameUniforms.viewport_wind: offset");
 _Static_assert(offsetof(FrameUniforms, fog_color_near) == 224, "FrameUniforms.fog_color_near: offset");
 _Static_assert(offsetof(FrameUniforms, bloom_tint_far) == 240, "FrameUniforms.bloom_tint_far: offset");
+_Static_assert(offsetof(FrameUniforms, cursor_world_radius) == 256, "FrameUniforms.cursor_world_radius: offset");
+_Static_assert(offsetof(FrameUniforms, cloud_pull_pos_morph) == 272, "FrameUniforms.cloud_pull_pos_morph: offset");
 
 typedef struct DrawCommand {
     uint32_t mesh_id;

@@ -32,6 +32,8 @@ pub fn frame_buffers_new(max_grass_and_flowers: u32, max_entities: u32) -> Frame
         viewport_wind: u_zero,
         fog_color_near: u_zero,
         bloom_tint_far: u_zero,
+        cursor_world_radius: u_zero,
+        cloud_pull_pos_morph: u_zero,
     }
     FrameBuffers {
         uniforms,
@@ -67,7 +69,7 @@ pub fn project_world_point(vp: math.Mat4, p: math.Vec3, width: u32, height: u32)
 priv fn push_world_mesh(
     mut fb: FrameBuffers,
     albedo_r: f32, albedo_g: f32, albedo_b: f32, roughness: f32,
-    em_r: f32, em_g: f32, em_b: f32, metallic: f32,
+    em_r: f32, em_g: f32, em_b: f32, cloud_morph: f32,
     glow_radius: f32, fresnel_pow: f32, squash_y: f32, entity_id: u32,
     model: math.Mat4,
 ) {
@@ -77,7 +79,7 @@ priv fn push_world_mesh(
         model_col2: vec4_to_f4(model.z_axis),
         model_col3: vec4_to_f4(model.w_axis),
         albedo_roughness: f4(albedo_r, albedo_g, albedo_b, roughness),
-        emissive_metallic: f4(em_r, em_g, em_b, metallic),
+        emissive_metallic: f4(em_r, em_g, em_b, cloud_morph),
         params: f4(glow_radius, fresnel_pow, squash_y, entity_id.to_f32()),
     })
 }
@@ -85,26 +87,49 @@ priv fn push_world_mesh(
 /// Build the world AABB of an avatar from its current animated position and scale.
 @inline
 priv fn avatar_world_aabb(av: CharacterAvatar) -> math.Aabb {
-    let r = 0.65f32 * av.scale
-    let h = 1.25f32 * av.scale
+    let r = (0.65f32 + av.cloud_morph * 0.45f32) * av.scale
+    let h = (1.25f32 + av.cloud_morph * 0.40f32) * av.scale
     math.Aabb.new(
         math.Vec3.new(av.base_x - r, av.current_y - 0.1f32, av.base_z - r),
         math.Vec3.new(av.base_x + r, av.current_y + h, av.base_z + r),
     )
 }
 
-/// Build the squash-and-stretch column-major world matrix for an avatar.
+/// Build the anisotropic squash-and-stretch + tilt + yaw column-major world matrix for an avatar.
 @inline
 pub fn avatar_world_matrix(av: CharacterAvatar) -> math.Mat4 {
+    let inv_s = 1.0f32 / sqrt_pos(std.f32.max(av.current_squash, 0.25f32))
+    let sx = av.scale * inv_s * av.squish_x
     let sy = av.scale * av.current_squash
-    let inv_s = 1.0f32 / sqrt_pos(av.current_squash)
-    let sxz = av.scale * inv_s
-    let rot = math.Quat.from_rotation_y(av.current_yaw)
-    math.Mat4.from_scale_rotation_translation(
-        math.Vec3.new(sxz, sy, sxz),
-        rot,
-        math.Vec3.new(av.base_x, av.current_y, av.base_z),
-    )
+    let sz = av.scale * inv_s * av.squish_z
+
+    // Compose Ry(yaw) * Rz(tilt_z) * Rx(tilt_x) * S(sx, sy, sz) explicitly.
+    let cy = std.f32.cos(av.current_yaw)
+    let syw = std.f32.sin(av.current_yaw)
+    let cx = std.f32.cos(av.tilt_x)
+    let sxr = std.f32.sin(av.tilt_x)
+    let cz = std.f32.cos(av.tilt_z)
+    let szr = std.f32.sin(av.tilt_z)
+
+    // Basis columns after Rz * Rx
+    let b0x = cz
+    let b0y = szr
+    let b0z = 0.0f32
+
+    let b1x = -szr * cx
+    let b1y = cz * cx
+    let b1z = sxr
+
+    let b2x = szr * sxr
+    let b2y = -cz * sxr
+    let b2z = cx
+
+    // Rotate columns by Ry(yaw) and apply scale.
+    let c0 = math.Vec4.new((cy * b0x + syw * b0z) * sx, b0y * sx, (-syw * b0x + cy * b0z) * sx, 0.0f32)
+    let c1 = math.Vec4.new((cy * b1x + syw * b1z) * sy, b1y * sy, (-syw * b1x + cy * b1z) * sy, 0.0f32)
+    let c2 = math.Vec4.new((cy * b2x + syw * b2z) * sz, b2y * sz, (-syw * b2x + cy * b2z) * sz, 0.0f32)
+    let c3 = math.Vec4.new(av.base_x, av.current_y, av.base_z, 1.0f32)
+    math.Mat4 { x_axis: c0, y_axis: c1, z_axis: c2, w_axis: c3 }
 }
 
 /// Compile one complete frame from `scene` into pre-allocated `fb` with ZERO heap allocations.
@@ -121,6 +146,18 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
     let eye = camera_eye(scene.camera)
     let sun_dir = math.Vec3.new(0.42f32, 0.72f32, 0.55f32).normalize_or_zero()
     let frustum = frustum_from_view_proj(vp)
+
+    let cursor_rad = if scene.pointer_active == 1u32 && scene.cursor_hit == 1u32 {
+        if scene.pointer_down == 1u32 { 1.35f32 } else { 0.95f32 }
+    } else {
+        0.0f32
+    }
+    let pull_vec = if scene.cloud_drag_active == 1u32 && scene.cloud_drag_slot.to_u64() < scene.avatars.len() {
+        let dav = scene.avatars[scene.cloud_drag_slot.to_u64()]
+        f4(dav.base_x, dav.current_y + 0.4f32, dav.base_z, 1.0f32 - scene.cloud_drag_morph * 0.65f32)
+    } else {
+        f4(0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    }
 
     let light_count = scene.avatars.len().to_u32()
     fb.uniforms = FrameUniforms {
@@ -141,14 +178,16 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
         viewport_wind: f4(scene.viewport_w.to_f32(), scene.viewport_h.to_f32(), scene.wind_strength, light_count.to_f32()),
         fog_color_near: f4(0.52f32, 0.66f32, 0.82f32, scene.camera.z_near),
         bloom_tint_far: f4(1.0f32, 1.0f32, 1.0f32, scene.camera.z_far),
+        cursor_world_radius: f4(scene.cursor_x, scene.cursor_y, scene.cursor_z, cursor_rad),
+        cloud_pull_pos_morph: pull_vec,
     }
 
     let total_triangles: u32 = 0u32
-    let total_entities: u32 = 2u32 + light_count
+    let total_entities: u32 = 1u32 + light_count
     let visible_entities: u32 = 0u32
     let culled_entities: u32 = 0u32
 
-    // Pass 0: Atmospheric Sky (fullscreen triangle in GPU shader).
+    // Pass 0: Atmospheric Sky, Volumetric Sculpted Cumulus Clouds & Non-Polygonal 3D Ridged Mountains.
     fb.draw_commands.push(DrawCommand {
         mesh_id: 0u32,
         pipeline_kind: PIPE_SKY,
@@ -161,30 +200,7 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
     })
     total_triangles = total_triangles + 1u32
 
-    // Pass 1: Distant mountain/hill silhouettes.
-    let hills_r = scene.meshes.ranges[MESH_DISTANT_HILLS.to_u64()]
-    let hills_inst = fb.mesh_instances.len().to_u32()
-    push_world_mesh(
-        mut fb,
-        0.28f32, 0.36f32, 0.50f32, 0.95f32,
-        0.0f32, 0.0f32, 0.0f32, 0.0f32,
-        0.0f32, 0.0f32, 1.0f32, 1000u32,
-        math.Mat4.IDENTITY,
-    )
-    fb.draw_commands.push(DrawCommand {
-        mesh_id: MESH_DISTANT_HILLS,
-        pipeline_kind: PIPE_DISTANT_HILLS,
-        first_index: hills_r.first_index,
-        index_count: hills_r.index_count,
-        first_instance: hills_inst,
-        instance_count: 1u32,
-        base_vertex: 0i32,
-        sort_key: 100u32,
-    })
-    visible_entities = visible_entities + 1u32
-    total_triangles = total_triangles + hills_r.index_count / 3u32
-
-    // Pass 2: Rolling meadow terrain.
+    // Pass 1: Rolling meadow terrain (distant polygonal hills replaced by continuous 3D raymarched mountains in sky_fs).
     let ter_r = scene.meshes.ranges[MESH_TERRAIN.to_u64()]
     let ter_inst = fb.mesh_instances.len().to_u32()
     push_world_mesh(
@@ -213,7 +229,7 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
         let av = scene.avatars[i]
         let pulse = 1.0f32 + 0.08f32 * std.f32.sin(scene.time_sec * 3.1f32 + av.phase)
         let talk_boost = 1.0f32 + 0.32f32 * av.talk_energy.x
-        let glow_int = av.glow_intensity * pulse * talk_boost
+        let glow_int = av.glow_intensity * pulse * talk_boost * (1.0f32 - av.cloud_morph * 0.45f32)
         fb.point_lights.push(PointLight {
             pos_radius: f4(av.base_x, av.current_y + 0.42f32 * av.scale, av.base_z, av.glow_radius),
             color_intensity: f4(av.glow_r, av.glow_g, av.glow_b, glow_int),
@@ -233,7 +249,7 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
         })
     }
 
-    // Pass 3: Spatial-chunk frustum culling for grass blades & wildflowers.
+    // Pass 3: Spatial-chunk frustum culling for lush 3-blade grass tufts & wildflowers.
     let grass_vis: u32 = 0u32
     let flower_vis: u32 = 0u32
     let chunk_n = scene.grass_chunks.len()
@@ -274,7 +290,7 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
             + flower_vis * (flower_r.index_count / 3u32)
     }
 
-    // Pass 4: Frustum-culled stylized glowing characters.
+    // Pass 4: Frustum-culled stylized glowing characters (with cloud_morph in emissive_metallic.w).
     for i in 0..av_count {
         let av = scene.avatars[i]
         let aabb = avatar_world_aabb(av)
@@ -288,7 +304,7 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
             push_world_mesh(
                 mut fb,
                 av.albedo_r, av.albedo_g, av.albedo_b, 0.22f32,
-                av.glow_r * em_scale, av.glow_g * em_scale, av.glow_b * em_scale, 0.05f32,
+                av.glow_r * em_scale, av.glow_g * em_scale, av.glow_b * em_scale, av.cloud_morph,
                 av.glow_radius, 2.4f32, av.current_squash, av.id,
                 model,
             )
@@ -344,7 +360,7 @@ pub fn encode_gpu_frame(
     let vb_size = std.num.max(scene.meshes.vertices.len() * 48u64, 48u64)
     let ib_size = std.num.max(scene.meshes.indices.len() * 4u64, 4u64)
     let inst_size = std.num.max(fb.mesh_instances.len() * 112u64, 112u64)
-    let uniform_size = 256u64
+    let uniform_size = 288u64
 
     // Reserve per-frame slice from the triple-buffered FrameRing.
     let total_dynamic = uniform_size + inst_size

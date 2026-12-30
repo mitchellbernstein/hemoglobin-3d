@@ -245,7 +245,7 @@ public struct HemoglobinOnboardingView: View {
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
                     densityButton(label: "12k", grass: 12_000, flowers: 2_000)
-                    densityButton(label: "22k", grass: 22_000, flowers: 3_600)
+                    densityButton(label: "30k", grass: 30_000, flowers: 4_200)
                     densityButton(label: "45k", grass: 45_000, flowers: 6_500)
                 }
             }
@@ -615,7 +615,7 @@ private final class HemoglobinViewHost: ObservableObject {
     @Published var anchors: [ProjectedAnchor] = []
     @Published var onboardingStep: UInt32 = 0
     @Published var initializationError: String?
-    @Published var activeDensity: Int = 22_000
+    @Published var activeDensity: Int = 30_000
     @Published var avatarCount: Int = 4
 
     private(set) var renderer: HemoglobinMetalRenderer?
@@ -695,6 +695,7 @@ private final class InteractiveMTKView: MTKView {
     weak var renderer: HemoglobinMetalRenderer?
     private var lastDragPoint: NSPoint?
     private var totalDragDistance: CGFloat = 0
+    private var isDraggingCloud = false
     private var trackingAreaRef: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { true }
@@ -714,33 +715,58 @@ private final class InteractiveMTKView: MTKView {
         trackingAreaRef = area
     }
 
+    private func ndc(from viewPoint: NSPoint) -> (Float, Float) {
+        let w = max(bounds.width, 1.0)
+        let h = max(bounds.height, 1.0)
+        let nx = Float((viewPoint.x / w) * 2.0 - 1.0)
+        // AppKit origin is bottom-left: +1 top, -1 bottom (matches Blood/Web NDC).
+        let ny = Float((viewPoint.y / h) * 2.0 - 1.0)
+        return (nx, ny)
+    }
+
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         guard bounds.width > 1, bounds.height > 1 else { return }
-        let nx = Float((p.x / bounds.width) * 2.0 - 1.0)
-        // Flip Y so top-left maps consistently with Blood's pointer space.
-        let ny = Float(((bounds.height - p.y) / bounds.height) * 2.0 - 1.0)
+        let (nx, ny) = ndc(from: p)
         renderer?.setPointer(normalizedX: nx, normalizedY: ny, isDown: false)
     }
 
     override func mouseDown(with event: NSEvent) {
-        lastDragPoint = convert(event.locationInWindow, from: nil)
+        let p = convert(event.locationInWindow, from: nil)
+        lastDragPoint = p
         totalDragDistance = 0
+        let (nx, ny) = ndc(from: p)
+        let hitX = Double(p.x / max(bounds.width, 1.0))
+        let hitY = Double((bounds.height - p.y) / max(bounds.height, 1.0))
+        if renderer?.hitTestAvatar(normalizedX: hitX, normalizedY: hitY) == nil,
+           renderer?.cloudDragBegin(normalizedX: nx, normalizedY: ny) == true {
+            isDraggingCloud = true
+        } else {
+            isDraggingCloud = false
+            renderer?.setPointer(normalizedX: nx, normalizedY: ny, isDown: true)
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if let prev = lastDragPoint {
+        let (nx, ny) = ndc(from: p)
+        if isDraggingCloud {
+            renderer?.cloudDragMove(normalizedX: nx, normalizedY: ny)
+        } else if let prev = lastDragPoint {
             let dx = Float(p.x - prev.x)
             let dy = Float(-(p.y - prev.y))
             totalDragDistance += hypot(p.x - prev.x, p.y - prev.y)
             renderer?.orbitCamera(dx: dx, dy: dy, zoom: 0)
+            renderer?.setPointer(normalizedX: nx, normalizedY: ny, isDown: true)
         }
         lastDragPoint = p
     }
 
     override func mouseUp(with event: NSEvent) {
-        if totalDragDistance < 6.0 {
+        if isDraggingCloud {
+            isDraggingCloud = false
+            renderer?.cloudDragEnd()
+        } else if totalDragDistance < 6.0 {
             let p = convert(event.locationInWindow, from: nil)
             guard bounds.width > 1, bounds.height > 1 else { return }
             let nx = Double(p.x / bounds.width)

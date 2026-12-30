@@ -30,7 +30,7 @@ struct PointLight {
     color_intensity: vec4<f32>, // offset 16
 };
 
-// abi: size=256 align=16
+// abi: size=288 align=16
 struct FrameUniforms {
     vp_col0: vec4<f32>, // offset 0
     vp_col1: vec4<f32>, // offset 16
@@ -48,6 +48,8 @@ struct FrameUniforms {
     viewport_wind: vec4<f32>, // offset 208
     fog_color_near: vec4<f32>, // offset 224
     bloom_tint_far: vec4<f32>, // offset 240
+    cursor_world_radius: vec4<f32>, // offset 256
+    cloud_pull_pos_morph: vec4<f32>, // offset 272
 };
 
 // abi: size=32 align=4

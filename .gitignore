@@ -10,7 +10,7 @@ tmp/
 *.pdb
 *.lib
 *.exp
-/crimson
+/hemoglobin
 
 # Profiling artifacts
 *.profraw
@@ -27,4 +27,4 @@ apple/Frameworks/
 !generated/
 !generated/**
 !docs/assets/*.png
-!web/crimson.wasm
+!web/hemoglobin.wasm
