@@ -23,6 +23,7 @@ extern "C" {
 #endif
 
 extern uint32_t hemo_anchor_count(uint64_t handle);
+extern uint32_t hemo_avatar_count(uint64_t handle);
 extern uint32_t hemo_copy_anchor_colors(uint64_t handle, uint32_t *out_ptr, size_t out_len);
 extern uint32_t hemo_copy_anchors(uint64_t handle, float *out_ptr, size_t out_len);
 extern uint32_t hemo_copy_draw_commands(uint64_t handle, uint32_t *out_ptr, size_t out_len);
@@ -47,6 +48,7 @@ extern void hemo_resize(uint64_t handle, uint32_t width, uint32_t height);
 extern void hemo_set_avatar(uint64_t handle, uint32_t idx, uint32_t archetype, uint32_t palette_idx);
 extern void hemo_set_onboarding_step(uint64_t handle, uint32_t step);
 extern void hemo_set_pointer(uint64_t handle, float nx, float ny, uint32_t _down);
+extern uint32_t hemo_spawn_from_cloud(uint64_t handle);
 extern void hemo_step(uint64_t handle, float dt);
 extern void hemo_trigger_talk(uint64_t handle, uint32_t character_idx);
 extern uint32_t hemo_vertex_count(uint64_t handle);

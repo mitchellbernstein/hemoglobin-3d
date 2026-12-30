@@ -16,6 +16,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     @Published public private(set) var telemetry = EngineTelemetry()
     @Published public private(set) var anchors: [ProjectedAnchor] = []
     @Published public private(set) var onboardingStep: UInt32 = 0
+    @Published public private(set) var avatarCount: Int = 4
     @Published public private(set) var initializationError: String?
 
     // MARK: - Engine & GPU Core
@@ -69,6 +70,8 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     private var depthTexture: MTLTexture?
     private var bloomTextureA: MTLTexture?
     private var bloomTextureB: MTLTexture?
+    private var dofTextureA: MTLTexture?
+    private var dofTextureB: MTLTexture?
 
     // MARK: - Pre-Allocated CPU Scratch Buffers (Zero Per-Frame Heap Allocations)
 
@@ -248,6 +251,11 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         engine?.setAvatar(index: index, archetype: archetype, paletteIndex: paletteIndex)
     }
 
+    public func spawnFromCloud() {
+        guard let engine else { return }
+        avatarCount = Int(engine.spawnFromCloud())
+    }
+
     public func setDensity(grass: UInt32, flowers: UInt32) {
         guard let engine else { return }
         do {
@@ -405,7 +413,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             height: h,
             mipmapped: false
         )
-        depthDesc.usage = .renderTarget
+        depthDesc.usage = [.renderTarget, .shaderRead]
         depthDesc.storageMode = .private
         depthTexture = device.makeTexture(descriptor: depthDesc)
         depthTexture?.label = "Hemoglobin.Depth32F"
@@ -425,6 +433,10 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         bloomTextureA?.label = "Hemoglobin.BloomA"
         bloomTextureB = device.makeTexture(descriptor: bloomDesc)
         bloomTextureB?.label = "Hemoglobin.BloomB"
+        dofTextureA = device.makeTexture(descriptor: bloomDesc)
+        dofTextureA?.label = "Hemoglobin.DofA"
+        dofTextureB = device.makeTexture(descriptor: bloomDesc)
+        dofTextureB?.label = "Hemoglobin.DofB"
     }
 
     // MARK: - MTKViewDelegate
@@ -545,13 +557,21 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             bloomB: bloomB
         )
 
-        // Encode Final Pass: Eye-safe bloom composite + vignette + ACES Filmic -> sRGB drawable.
+        // Encode half-res bokeh DoF blur of hdrColor.
+        if let dofA = dofTextureA, let dofB = dofTextureB {
+            encodeDofBlurPasses(commandBuffer: commandBuffer, sceneSource: hdrColor, dofA: dofA, dofB: dofB)
+        }
+
+        // Encode Final Pass: DoF bokeh + eye-safe bloom composite + vignette + ACES Filmic -> sRGB drawable.
         encodeCompositePass(
             commandBuffer: commandBuffer,
             renderPassDescriptor: finalPassDesc,
+            uniformBuffer: slot.uniformBuffer,
             sceneColor: hdrColor,
             bloomColor: bloomB,
-            emissiveEyeMask: hdrEmissive
+            emissiveEyeMask: hdrEmissive,
+            depthTexture: depthTex,
+            dofTexture: dofTextureA ?? hdrColor
         )
 
         commandBuffer.present(currentDrawable)
@@ -613,7 +633,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         passDesc.depthAttachment.texture = depthTex
         passDesc.depthAttachment.loadAction = .clear
         passDesc.depthAttachment.clearDepth = 1.0
-        passDesc.depthAttachment.storeAction = .dontCare
+        passDesc.depthAttachment.storeAction = .store
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDesc) else { return }
         encoder.label = "Hemoglobin.SceneMRT"
@@ -623,6 +643,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         encoder.setVertexBuffer(slot.uniformBuffer, offset: 0, index: 1)
         encoder.setVertexBuffer(slot.meshInstanceBuffer, offset: 0, index: 2)
         encoder.setVertexBuffer(slot.grassInstanceBuffer, offset: 0, index: 3)
+        encoder.setVertexBuffer(slot.pointLightBuffer, offset: 0, index: 4)
 
         encoder.setFragmentBuffer(slot.uniformBuffer, offset: 0, index: 1)
         encoder.setFragmentBuffer(slot.pointLightBuffer, offset: 0, index: 4)
@@ -774,12 +795,66 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         }
     }
 
+    private func encodeDofBlurPasses(
+        commandBuffer: MTLCommandBuffer,
+        sceneSource: MTLTexture,
+        dofA: MTLTexture,
+        dofB: MTLTexture
+    ) {
+        do {
+            let desc = MTLRenderPassDescriptor()
+            desc.colorAttachments[0].texture = dofA
+            desc.colorAttachments[0].loadAction = .dontCare
+            desc.colorAttachments[0].storeAction = .store
+            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: desc) {
+                encoder.label = "Hemoglobin.DofDownsample"
+                encoder.setRenderPipelineState(bloomDownsamplePipeline)
+                encoder.setFragmentTexture(sceneSource, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                encoder.endEncoding()
+            }
+        }
+        let invW = 1.0 / Float(max(dofA.width, 1))
+        let invH = 1.0 / Float(max(dofA.height, 1))
+        for (passIdx, radius) in [Float(1.0), Float(1.8)].enumerated() {
+            var hParams = SIMD4<Float>(invW, 0.0, radius, 0.0)
+            let hDesc = MTLRenderPassDescriptor()
+            hDesc.colorAttachments[0].texture = dofB
+            hDesc.colorAttachments[0].loadAction = .dontCare
+            hDesc.colorAttachments[0].storeAction = .store
+            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: hDesc) {
+                encoder.label = "Hemoglobin.DofBlurH[\(passIdx)]"
+                encoder.setRenderPipelineState(bloomBlurPipeline)
+                encoder.setFragmentTexture(dofA, index: 0)
+                encoder.setFragmentBytes(&hParams, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                encoder.endEncoding()
+            }
+            var vParams = SIMD4<Float>(0.0, invH, radius, 0.0)
+            let vDesc = MTLRenderPassDescriptor()
+            vDesc.colorAttachments[0].texture = dofA
+            vDesc.colorAttachments[0].loadAction = .dontCare
+            vDesc.colorAttachments[0].storeAction = .store
+            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: vDesc) {
+                encoder.label = "Hemoglobin.DofBlurV[\(passIdx)]"
+                encoder.setRenderPipelineState(bloomBlurPipeline)
+                encoder.setFragmentTexture(dofB, index: 0)
+                encoder.setFragmentBytes(&vParams, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                encoder.endEncoding()
+            }
+        }
+    }
+
     private func encodeCompositePass(
         commandBuffer: MTLCommandBuffer,
         renderPassDescriptor: MTLRenderPassDescriptor,
+        uniformBuffer: MTLBuffer,
         sceneColor: MTLTexture,
         bloomColor: MTLTexture,
-        emissiveEyeMask: MTLTexture
+        emissiveEyeMask: MTLTexture,
+        depthTexture: MTLTexture,
+        dofTexture: MTLTexture
     ) {
         renderPassDescriptor.colorAttachments[0].loadAction = .dontCare
         renderPassDescriptor.colorAttachments[0].storeAction = .store
@@ -796,9 +871,12 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else { return }
         encoder.label = "Hemoglobin.ACESComposite"
         encoder.setRenderPipelineState(compositePipeline)
+        encoder.setFragmentBuffer(uniformBuffer, offset: 0, index: 1)
         encoder.setFragmentTexture(sceneColor, index: 0)
         encoder.setFragmentTexture(finalBloom, index: 1)
         encoder.setFragmentTexture(emissiveEyeMask, index: 2)
+        encoder.setFragmentTexture(depthTexture, index: 3)
+        encoder.setFragmentTexture(dofTexture, index: 4)
         encoder.setFragmentBytes(&params, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()

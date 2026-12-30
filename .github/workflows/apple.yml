@@ -16,8 +16,8 @@ env:
 
 jobs:
   apple:
-    name: macOS 15 (staticlib, Metal shader compile, Swift release app)
-    runs-on: macos-15
+    name: macOS (staticlib, Metal shader compile, Swift release app)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -39,7 +39,7 @@ jobs:
         run: |
           SHADER="apple/Sources/HemoglobinMetal/Shaders/HemoglobinShaders.metal"
           mkdir -p build/metal
-          xcrun metal -fmetal-math-mode=safe -mmacosx-version-min=15.0 -I generated -c "$SHADER" -o build/metal/HemoglobinShaders.air
+          xcrun metal -fmetal-math-mode=safe -mmacosx-version-min=14.0 -I generated -c "$SHADER" -o build/metal/HemoglobinShaders.air
           ls -lh build/metal/HemoglobinShaders.air
 
       - name: Build macOS XCFramework and compile MeadowDemo (release)

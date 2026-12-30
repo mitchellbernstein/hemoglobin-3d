@@ -31,12 +31,12 @@ test "camera frustum accepts origin clearing and rejects far behind camera" {
     assert !frustum_intersects_aabb(f, math.Aabb.EMPTY)
 }
 
-test "projected head anchors stay inside 1280x720 viewport for default trio" {
+test "projected head anchors stay inside 1280x720 viewport for default quartet" {
     let scene = scene_new(1280u32, 720u32, 42u64, 128u32, 32u32)
-    let fb = frame_buffers_new(200u32, 3u32)
+    let fb = frame_buffers_new(200u32, MAX_AVATARS)
     compile_frame(scene, mut fb)
-    assert fb.screen_anchors.len() == 3u64
-    for i in 0..3u64 {
+    assert fb.screen_anchors.len() == 4u64
+    for i in 0..4u64 {
         let a = fb.screen_anchors[i]
         assert a.visible == 1u32
         assert a.screen_x > 0.0f32 && a.screen_x < 1280.0f32

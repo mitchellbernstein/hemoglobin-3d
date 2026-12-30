@@ -41,7 +41,7 @@ async function estimateGzipBytes(rawBytes) {
             // Fall through to approximation
         }
     }
-    return 52601; // Verified gzipped size of web/hemoglobin.wasm
+    return 57654; // Verified gzipped size of web/hemoglobin.wasm
 }
 
 /**
@@ -187,6 +187,16 @@ class HemoglobinWasm {
     setAvatar(idx, archetype, paletteIdx) {
         if (this.handle === 0n) return;
         this.ex.hemo_set_avatar(this.handle, idx >>> 0, archetype >>> 0, paletteIdx >>> 0);
+    }
+
+    spawnFromCloud() {
+        if (this.handle === 0n) return 0;
+        return this.ex.hemo_spawn_from_cloud(this.handle) >>> 0;
+    }
+
+    get avatarCount() {
+        if (this.handle === 0n) return 0;
+        return this.ex.hemo_avatar_count(this.handle) >>> 0;
     }
 
     readGeometry() {
@@ -454,6 +464,8 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
             { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
             { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
             { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+            { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         ],
     });
 
@@ -542,7 +554,7 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
     });
 
     let meshInstCap = 16;
-    let grassInstCap = 16384;
+    let grassInstCap = 32768;
     let lightCap = 16;
 
     const createStorageBuf = (label, bytes) =>
@@ -571,6 +583,13 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         })
     );
+    const dofBufs = [0, 1, 2, 3].map((idx) =>
+        device.createBuffer({
+            label: `dof_p_${idx}`,
+            size: 16,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        })
+    );
 
     let sceneBG = null;
     const rebuildSceneBG = () => {
@@ -594,8 +613,13 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
     let bloomViewA = null;
     let bloomTexB = null;
     let bloomViewB = null;
+    let dofTexA = null;
+    let dofViewA = null;
+    let dofTexB = null;
+    let dofViewB = null;
     let extractBG = null;
     let blurBGs = [];
+    let dofBGs = [];
     let tonemapBG = null;
     let curW = 0;
     let curH = 0;
@@ -613,6 +637,8 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
         if (depthTex) depthTex.destroy();
         if (bloomTexA) bloomTexA.destroy();
         if (bloomTexB) bloomTexB.destroy();
+        if (dofTexA) dofTexA.destroy();
+        if (dofTexB) dofTexB.destroy();
     };
 
     const resize = (w, h) => {
@@ -637,7 +663,7 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
             label: 'hdr_depth',
             size: [nw, nh],
             format: depthFormat,
-            usage: GPUTextureUsage.RENDER_ATTACHMENT,
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
         });
         depthView = depthTex.createView();
 
@@ -659,12 +685,34 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
         });
         bloomViewB = bloomTexB.createView();
 
+        const dw = Math.max(1, Math.floor(nw * 0.5));
+        const dh = Math.max(1, Math.floor(nh * 0.5));
+        dofTexA = device.createTexture({
+            label: 'dof_a',
+            size: [dw, dh],
+            format: hdrFormat,
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        dofViewA = dofTexA.createView();
+
+        dofTexB = device.createTexture({
+            label: 'dof_b',
+            size: [dw, dh],
+            format: hdrFormat,
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        dofViewB = dofTexB.createView();
+
         const invBw = 1 / bw;
         const invBh = 1 / bh;
         device.queue.writeBuffer(blurBufs[0], 0, new Float32Array([invBw * 1.15, 0, 0, 0]));
         device.queue.writeBuffer(blurBufs[1], 0, new Float32Array([0, invBh * 1.15, 0, 0]));
         device.queue.writeBuffer(blurBufs[2], 0, new Float32Array([invBw * 2.35, 0, 0, 0]));
         device.queue.writeBuffer(blurBufs[3], 0, new Float32Array([0, invBh * 2.35, 0, 0]));
+        device.queue.writeBuffer(dofBufs[0], 0, new Float32Array([(1 / dw) * 1.0, 0, 0, 0]));
+        device.queue.writeBuffer(dofBufs[1], 0, new Float32Array([0, (1 / dh) * 1.0, 0, 0]));
+        device.queue.writeBuffer(dofBufs[2], 0, new Float32Array([(1 / dw) * 1.8, 0, 0, 0]));
+        device.queue.writeBuffer(dofBufs[3], 0, new Float32Array([0, (1 / dh) * 1.8, 0, 0]));
 
         extractBG = device.createBindGroup({
             layout: extractBGL,
@@ -709,6 +757,41 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
             }),
         ];
 
+        dofBGs = [
+            device.createBindGroup({
+                layout: blurBGL,
+                entries: [
+                    { binding: 4, resource: hdrView },
+                    { binding: 5, resource: linearSampler },
+                    { binding: 6, resource: { buffer: dofBufs[0] } },
+                ],
+            }),
+            device.createBindGroup({
+                layout: blurBGL,
+                entries: [
+                    { binding: 4, resource: dofViewB },
+                    { binding: 5, resource: linearSampler },
+                    { binding: 6, resource: { buffer: dofBufs[1] } },
+                ],
+            }),
+            device.createBindGroup({
+                layout: blurBGL,
+                entries: [
+                    { binding: 4, resource: dofViewA },
+                    { binding: 5, resource: linearSampler },
+                    { binding: 6, resource: { buffer: dofBufs[2] } },
+                ],
+            }),
+            device.createBindGroup({
+                layout: blurBGL,
+                entries: [
+                    { binding: 4, resource: dofViewB },
+                    { binding: 5, resource: linearSampler },
+                    { binding: 6, resource: { buffer: dofBufs[3] } },
+                ],
+            }),
+        ];
+
         tonemapBG = device.createBindGroup({
             layout: tonemapBGL,
             entries: [
@@ -716,6 +799,8 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
                 { binding: 4, resource: hdrView },
                 { binding: 5, resource: linearSampler },
                 { binding: 7, resource: bloomViewA },
+                { binding: 8, resource: depthView },
+                { binding: 9, resource: dofViewA },
             ],
         });
     };
@@ -827,7 +912,19 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
             bp.end();
         }
 
-        // Pass 7: ACES Filmic tonemap + vignette + sRGB output
+        // Pass 7..10: Smooth 4-pass half-res separable DoF bokeh blur
+        const dofTargets = [dofViewB, dofViewA, dofViewB, dofViewA];
+        for (let i = 0; i < 4; i++) {
+            const dp = encoder.beginRenderPass({
+                colorAttachments: [{ view: dofTargets[i], clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+            });
+            dp.setPipeline(blurPipe);
+            dp.setBindGroup(0, dofBGs[i]);
+            dp.draw(3, 1, 0, 0);
+            dp.end();
+        }
+
+        // Pass 9: Depth-of-field bokeh + bloom + ACES Filmic tonemap + vignette + sRGB
         const swapView = context.getCurrentTexture().createView();
         const tmPass = encoder.beginRenderPass({
             colorAttachments: [{ view: swapView, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
@@ -849,6 +946,7 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
         grassInstBuf.destroy();
         lightBuf.destroy();
         blurBufs.forEach((b) => b.destroy());
+        dofBufs.forEach((b) => b.destroy());
         device.destroy();
     };
 
@@ -889,9 +987,9 @@ function compileGLProgram(gl, vsSrc, fsSrc, label) {
 
 const GLSL_COMMON = /* glsl */ `
 float hash21(vec2 p) {
-    vec2 q = fract(p * vec2(123.34, 456.21));
-    q += dot(q, q + 45.32);
-    return fract(q.x * q.y);
+    vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
 }
 float valueNoise(vec2 p) {
     vec2 i = floor(p);
@@ -902,6 +1000,38 @@ float valueNoise(vec2 p) {
         mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), s.x),
         s.y
     );
+}
+float hash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+}
+float valueNoise3D(vec3 x) {
+    vec3 i = floor(x);
+    vec3 f = fract(x);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(mix(hash31(i + vec3(0,0,0)), hash31(i + vec3(1,0,0)), u.x),
+            mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), u.x), u.y),
+        mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), u.x),
+            mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), u.x), u.y),
+        u.z
+    );
+}
+float fbm3(vec3 p) {
+    float sum = 0.0;
+    float amp = 0.54;
+    for (int i = 0; i < 3; i++) {
+        sum += amp * valueNoise3D(p);
+        p = p * 2.04 + vec3(7.1, 3.7, 11.3);
+        amp *= 0.48;
+    }
+    return sum;
+}
+float cloudShadow(vec2 xz, float time) {
+    vec2 uv = xz * 0.085 + vec2(time * 0.035, time * 0.012);
+    float n = valueNoise(uv) * 0.62 + valueNoise(uv * 2.1 + vec2(4.3, -2.1)) * 0.38;
+    return mix(0.68, 1.0, smoothstep(0.32, 0.72, n));
 }
 vec3 safeNorm(vec3 v) {
     float l2 = dot(v, v);
@@ -926,16 +1056,25 @@ vec3 evalPointLights(vec3 worldP, vec3 worldN, float upBoost) {
         vec3 toL = pr.xyz - worldP;
         float rad = max(pr.w, 0.1);
         float d2 = dot(toL, toL);
-        if (d2 < rad * rad * 2.6) {
+        if (d2 < rad * rad * 2.4) {
             float dist = sqrt(d2 + 0.06);
-            float fall = clamp(1.0 - dist / (rad * 1.45), 0.0, 1.0);
-            float att = (fall * fall) / (0.42 + d2 * 1.05);
+            float fall = clamp(1.0 - dist / (rad * 1.32), 0.0, 1.0);
+            float att = (fall * fall) / (0.44 + d2 * 1.18);
             float ndl = clamp(dot(worldN, toL / dist), 0.0, 1.0);
-            float wrap = clamp(ndl * 0.68 + upBoost, 0.0, 1.0);
-            acc += ci.rgb * (ci.w * att * wrap);
+            float wrap = clamp(ndl * 0.72 + upBoost, 0.0, 1.0);
+            acc += pow(max(ci.rgb, vec3(1e-5)), vec3(2.15)) * (ci.w * att * wrap);
         }
     }
     return acc;
+}
+float evalContactAO(vec2 xz) {
+    float ao = 1.0;
+    for (int i = 0; i < ${MAX_POINT_LIGHTS_GL}; i++) {
+        if (i >= uLightCount) break;
+        vec2 d = xz - uLightPosRad[i].xz;
+        ao *= mix(0.46, 1.0, smoothstep(0.05, 0.65, dot(d, d)));
+    }
+    return ao;
 }
 `;
 
@@ -987,40 +1126,82 @@ function createWebGL2Renderer(canvas, geometry) {
         uniform float uExposure;
         ${GLSL_COMMON}
         ${GLSL_TONEMAP_FUNCS}
-        float fbmClouds(vec2 p) {
-            float sum = 0.0; float amp = 0.55;
-            for (int i = 0; i < 4; i++) {
-                sum += amp * valueNoise(p);
-                p = p * 2.07 + vec2(11.3, 5.7);
-                amp *= 0.48;
-            }
-            return sum;
+        float cumulusLobe(vec3 p, vec3 c, float r) {
+            return max(0.0, 1.0 - length(p - c) / r);
+        }
+        float sampleCloudDensity(vec3 p, float time) {
+            vec3 drift = vec3(sin(time * 0.045) * 1.4, 0.0, 0.0);
+            vec3 q = p - drift;
+            float hero = cumulusLobe(q, vec3(0.0, 3.6, -48.0), 9.4);
+            hero = max(hero, cumulusLobe(q, vec3(-7.2, 2.0, -47.2), 7.6));
+            hero = max(hero, cumulusLobe(q, vec3(7.6, 2.3, -47.4), 7.4));
+            hero = max(hero, cumulusLobe(q, vec3(-13.2, 1.2, -46.8), 5.2));
+            hero = max(hero, cumulusLobe(q, vec3(13.4, 1.4, -47.0), 5.0));
+            hero = max(hero, cumulusLobe(q, vec3(1.6, 7.2, -48.6), 6.2));
+            hero = max(hero, cumulusLobe(q, vec3(-3.8, 6.0, -48.2), 5.3));
+            float leftC = max(
+                cumulusLobe(q, vec3(-39.5, 2.8, -52.0), 7.8),
+                cumulusLobe(q, vec3(-33.8, 1.5, -51.5), 5.4)
+            );
+            float rightC = max(
+                cumulusLobe(q, vec3(37.5, 3.6, -50.0), 8.0),
+                cumulusLobe(q, vec3(31.2, 1.8, -49.5), 5.6)
+            );
+            float shape = max(hero, max(leftC, rightC));
+            if (shape <= 0.02) return 0.0;
+            float baseCut = smoothstep(-0.2, 1.7, q.y);
+            float n = fbm3(q * 0.22 + vec3(time * 0.015, 0.0, 0.0));
+            return smoothstep(0.08, 0.42, shape * baseCut - (1.0 - n) * 0.36);
         }
         void main() {
             vec4 wf = uInvVP * vec4(vNdc, 1.0, 1.0);
-            vec3 dir = safeNorm(wf.xyz / max(wf.w, 1e-5) - uCamPosTime.xyz);
-            float elev = clamp(dir.y, -0.15, 1.0);
-            float t = pow(max(clamp(1.0 - elev * 1.55, 0.0, 1.0), 1e-5), 1.45);
-            vec3 col = mix(vec3(0.055, 0.175, 0.50), vec3(0.24, 0.39, 0.62), t);
-            float hd = elev - 0.03;
-            col += vec3(0.085, 0.095, 0.115) * exp(-(hd * hd) * 32.0);
-            float sunDot = max(dot(dir, safeNorm(uSunDirInt.xyz)), 1e-5);
-            col += vec3(0.16, 0.15, 0.12) * pow(sunDot, 8.0) * 0.25;
-            col += vec3(0.55, 0.53, 0.45) * pow(sunDot, 96.0) * 0.16;
-            if (dir.y > 0.015) {
-                vec2 proj = dir.xz / (dir.y + 0.28);
-                vec2 drift = vec2(uCamPosTime.w * 0.012, -uCamPosTime.w * 0.005);
-                float n1 = fbmClouds(proj * vec2(0.85, 1.45) + drift + vec2(1.4, -0.8));
-                float n2 = fbmClouds(proj * vec2(1.9, 2.6) - drift * 0.7 + vec2(4.2, 2.1));
-                float wisp = smoothstep(0.55, 0.87, n1 * 0.72 + n2 * 0.28);
-                float fade = smoothstep(0.02, 0.15, dir.y) * (1.0 - smoothstep(0.56, 0.94, dir.y));
-                col += vec3(0.42, 0.46, 0.52) * (wisp * fade * 0.34);
+            vec3 ro = uCamPosTime.xyz;
+            vec3 rd = safeNorm(wf.xyz / max(wf.w, 1e-5) - ro);
+            float time = uCamPosTime.w;
+            vec3 sunDir = safeNorm(uSunDirInt.xyz);
+            float elev = clamp(rd.y, -0.25, 1.0);
+            float grad = pow(max(clamp(1.0 - clamp(elev, 0.0, 1.0) * 1.48, 0.0, 1.0), 1e-5), 1.32);
+            vec3 sky = mix(vec3(0.032, 0.135, 0.52), vec3(0.165, 0.34, 0.64), grad);
+            float bandDiff = rd.y - 0.01;
+            sky += vec3(0.38, 0.52, 0.72) * (exp(-(bandDiff * bandDiff) * 38.0) * 0.16);
+            float sunCos = max(dot(rd, sunDir), 1e-5);
+            sky += vec3(0.85, 0.78, 0.62) * (pow(sunCos, 14.0) * 0.08 + pow(sunCos, 180.0) * 0.18);
+
+            if (rd.z < -0.15 && rd.y > -0.12) {
+                float tNear = max(0.0, (-35.0 - ro.z) / rd.z);
+                float tFar = (-62.0 - ro.z) / rd.z;
+                if (tFar > tNear) {
+                    const int STEPS = 18;
+                    float dt = (tFar - tNear) / float(STEPS);
+                    float trans = 1.0;
+                    vec3 lightAcc = vec3(0.0);
+                    vec3 sunTop = vec3(1.12, 1.08, 1.00);
+                    vec3 coolBase = vec3(0.28, 0.33, 0.46);
+                    for (int i = 0; i < STEPS; i++) {
+                        float t = tNear + (float(i) + 0.5) * dt;
+                        vec3 p = ro + rd * t;
+                        float d = sampleCloudDensity(p, time);
+                        if (d > 0.01) {
+                            float ds1 = sampleCloudDensity(p + sunDir * 2.4, time);
+                            float ds2 = sampleCloudDensity(p + sunDir * 5.2, time);
+                            float sunLight = exp(-(ds1 * 1.45 + ds2 * 1.15));
+                            float heightTint = smoothstep(0.5, 8.5, p.y);
+                            vec3 cCol = mix(coolBase, sunTop, clamp(sunLight * 0.80 + heightTint * 0.28, 0.0, 1.0));
+                            float alpha = 1.0 - exp(-d * dt * 0.68);
+                            lightAcc += trans * cCol * alpha;
+                            trans *= (1.0 - alpha);
+                            if (trans < 0.03) break;
+                        }
+                    }
+                    sky = sky * trans + lightAcc;
+                }
             }
-            col = max(col, vec3(0.0));
+
+            sky = max(sky, vec3(0.0));
             if (uDirectOutput > 0.5) {
-                fragColor = vec4(linearToSrgb(acesFilmic(col * uExposure)), 1.0);
+                fragColor = vec4(linearToSrgb(acesFilmic(sky * uExposure)), 1.0);
             } else {
-                fragColor = vec4(col, 0.0);
+                fragColor = vec4(sky, 0.0);
             }
         }`, 'sky');
 
@@ -1051,10 +1232,11 @@ function createWebGL2Renderer(canvas, geometry) {
         out vec4 fragColor;
         ${GLSL_TONEMAP_FUNCS}
         void main() {
-            vec3 fogCol = vec3(0.24, 0.34, 0.49);
-            vec3 base = mix(vec3(0.16, 0.22, 0.33), vec3(0.25, 0.33, 0.46), clamp(vLayer, 0.0, 1.0));
-            float haze = clamp(0.10 + vLayer * 0.26 + vH * 0.14, 0.0, 0.72);
-            vec3 col = mix(base, fogCol, haze);
+            vec3 fogCol = vec3(0.165, 0.32, 0.56);
+            vec3 baseTint = mix(vec3(0.048, 0.082, 0.145), vec3(0.105, 0.155, 0.235), clamp(vLayer, 0.0, 1.0));
+            float haze = clamp(0.08 + vLayer * 0.22 + vH * 0.10, 0.0, 0.62);
+            float baseMist = (1.0 - smoothstep(0.0, 0.45, vH)) * 0.12;
+            vec3 col = mix(baseTint, fogCol, clamp(haze + baseMist, 0.0, 0.68));
             if (uDirectOutput > 0.5) {
                 fragColor = vec4(linearToSrgb(acesFilmic(col * uExposure)), 1.0);
             } else {
@@ -1094,17 +1276,17 @@ function createWebGL2Renderer(canvas, geometry) {
         ${GLSL_TONEMAP_FUNCS}
         void main() {
             vec3 n = safeNorm(vWorldN);
-            float ndl = clamp(dot(n, safeNorm(uSunDirInt.xyz)), 0.0, 1.0);
-            float wrapSun = 0.34 + 0.66 * ndl;
-            float micro = valueNoise(vWorldP.xz * 0.72) * 0.6 + valueNoise(vWorldP.xz * 2.1) * 0.4;
-            vec3 albedo = vColor * vec3(0.42, 0.48, 0.34) * (0.76 + micro * 0.30);
-            vec3 pt = evalPointLights(vWorldP, n, 0.46);
-            vec3 col = albedo * wrapSun * (0.68 + uSunDirInt.w * 0.18);
-            col += pt * (0.14 + albedo * 0.42);
+            float ndl = 0.30 + 0.70 * clamp(dot(n, safeNorm(uSunDirInt.xyz)), 0.0, 1.0);
+            float cShadow = cloudShadow(vWorldP.xz, uCamPosTime.w);
+            float turf = valueNoise(vWorldP.xz * 2.4) * 0.55 + valueNoise(vWorldP.xz * 7.0) * 0.45;
+            vec3 albedo = vColor * vec3(0.20, 0.28, 0.09) * (0.72 + 0.46 * turf);
+            vec3 pt = evalPointLights(vWorldP, n, 0.45);
+            float ao = evalContactAO(vWorldP.xz);
+            vec3 col = albedo * ndl * cShadow * ao + pt * (0.08 + albedo * 0.35);
             float dist = length(uCamPosTime.xyz - vWorldP);
-            float fog = smoothstep(10.0, 30.0, dist) * 0.68;
-            col = mix(col, vec3(0.24, 0.36, 0.54), fog);
-            float bloomW = clamp((pt.r + pt.g + pt.b) * 0.028, 0.0, 0.22) * (1.0 - fog);
+            float fog = smoothstep(11.5, 29.0, dist) * 0.48;
+            col = mix(col, vec3(0.14, 0.25, 0.42), fog);
+            float bloomW = clamp((pt.r + pt.g + pt.b) * 0.02, 0.0, 0.16) * (1.0 - fog);
             if (uDirectOutput > 0.5) {
                 fragColor = vec4(linearToSrgb(acesFilmic(col * uGroundAmbExp.w)), 1.0);
             } else {
@@ -1142,59 +1324,75 @@ function createWebGL2Renderer(canvas, geometry) {
                 vColor = vec3(0.0); vUv = vec2(0.0); vKindFog = vec2(-1.0, 1.0); vPhaseBloom = vec2(0.0); vPtGlow = vec3(0.0);
                 return;
             }
-            // Gently part/lower grass blades directly in front of companions so eyes stay clear.
+            float t = uCamPosTime.w;
+            float gustPhase = dot(baseP.xz, vec2(0.46, 0.32)) - t * 2.15;
+            float gustWave = pow(max(sin(gustPhase) * 0.5 + 0.5, 1e-5), 2.0);
+            float localFlutter = sin(t * 2.3 + phase + baseP.x * 0.8) * 0.055 * uWind;
+            float swayX = (0.045 + gustWave * 0.24) * uWind + localFlutter;
+            float swayZ = swayX * 0.55;
+
             float partScale = 1.0;
+            vec2 partDir = vec2(0.0);
             for (int i = 0; i < ${MAX_POINT_LIGHTS_GL}; i++) {
                 if (i >= uLightCount) break;
-                vec3 lp = uLightPosRad[i].xyz;
-                float dXz = length(baseP.xz - lp.xz);
-                float inFront = clamp((baseP.z - lp.z + 0.15) * 1.4, 0.0, 1.0);
-                partScale = min(partScale, mix(1.0, smoothstep(0.28, 0.92, dXz) * 0.62 + 0.38, inFront));
+                vec2 d = baseP.xz - uLightPosRad[i].xz;
+                float dXz = length(d);
+                float p = 1.0 - smoothstep(0.18, 0.80, dXz);
+                if (p > 0.01 && dXz > 1e-4) {
+                    partScale *= (1.0 - p * 0.44);
+                    partDir += (d / dXz) * p * 0.24;
+                }
             }
             float effSc = sc * partScale;
-            float t = uCamPosTime.w;
-            float wave = sin(t * 1.6 + baseP.x * 0.34 + baseP.z * 0.24 + phase * 0.35);
-            float gust = sin(t * 3.05 + baseP.x * 0.65 - baseP.z * 0.45 + phase) * 0.42;
-            float swayX = (0.04 + wave * 0.11 + gust * 0.05) * uWind;
-            float swayZ = cos(t * 1.3 + baseP.z * 0.30 + phase) * 0.045 * uWind;
             vec3 camRight = safeNorm(cross(vec3(0.0, 1.0, 0.0), safeNorm(vec3(toCam.x, 0.0, toCam.z))));
             vec3 camFwd = safeNorm(toCam);
             vec3 camUp = safeNorm(cross(camRight, camFwd));
-            float fog = smoothstep(10.5, 25.0, dist) * 0.56;
+            float fog = smoothstep(11.5, 25.5, dist) * 0.44;
+            float cShadow = cloudShadow(baseP.xz, t);
+            float ao = evalContactAO(baseP.xz);
             vec3 pt = evalPointLights(baseP + vec3(0.0, 0.14 * effSc, 0.0), vec3(0.0, 1.0, 0.0), 0.72);
 
             if (kind < 0.5) {
                 int lv = vid == 0 ? 0 : (vid == 1 ? 1 : (vid == 2 ? 2 : (vid == 3 ? 1 : (vid == 4 ? 3 : (vid == 5 ? 2 : (vid == 6 ? 2 : (vid == 7 ? 3 : 4)))))));
                 vec3 fixedR = vec3(cos(phase), 0.0, sin(phase));
                 vec3 bladeR = safeNorm(mix(fixedR, camRight, 0.66));
-                float distW = mix(1.0, 1.25, smoothstep(5.0, 18.0, dist));
+                float distW = mix(1.0, 1.24, smoothstep(5.0, 18.0, dist));
                 float hx = 0.0, hy = 0.0, bend = 0.0, vC = 0.0;
-                if (lv == 0) { hx = -0.022 * sc * distW; }
-                else if (lv == 1) { hx = 0.022 * sc * distW; }
-                else if (lv == 2) { hx = -0.013 * sc * distW; hy = 0.24 * effSc; bend = 0.45; vC = 0.54; }
-                else if (lv == 3) { hx = 0.013 * sc * distW; hy = 0.24 * effSc; bend = 0.45; vC = 0.54; }
-                else { hy = 0.47 * effSc; bend = 1.0; vC = 1.0; }
+                if (lv == 0) { hx = -0.024 * sc * distW; }
+                else if (lv == 1) { hx = 0.024 * sc * distW; }
+                else if (lv == 2) { hx = -0.014 * sc * distW; hy = 0.24 * effSc; bend = 0.45; vC = 0.54; }
+                else if (lv == 3) { hx = 0.014 * sc * distW; hy = 0.24 * effSc; bend = 0.45; vC = 0.54; }
+                else { hy = 0.48 * effSc; bend = 1.0; vC = 1.0; }
                 float curve = bend * bend;
-                vec3 wp = baseP + bladeR * hx + vec3((lean.x * 0.46 + swayX) * curve * effSc, hy * (1.0 - 0.08 * min(abs(swayX), 0.8) * curve), (lean.y * 0.46 + swayZ) * curve * effSc);
-                float sv = 0.72 + 0.42 * sin(phase * 3.17);
-                vec3 bCol = mix(vec3(0.014, 0.052, 0.008), vec3(0.095, 0.235, 0.026) * sv, pow(max(vC, 1e-5), 0.90));
-                vec3 bN = safeNorm(vec3(bladeR.z * 0.25, 0.85, -bladeR.x * 0.25));
-                float sLit = 0.60 + 0.46 * clamp(dot(bN, safeNorm(uSunDirInt.xyz)), 0.0, 1.0);
-                vColor = bCol * sLit + pt * mix(0.11, 0.24, vC);
+                vec3 wp = baseP + bladeR * hx + vec3(
+                    (lean.x * 0.46 + swayX + partDir.x) * curve * effSc,
+                    hy - abs(swayX) * 0.14 * effSc * curve,
+                    (lean.y * 0.46 + swayZ + partDir.y) * curve * effSc
+                );
+                float sv = 0.74 + 0.44 * sin(phase * 3.0);
+                vec3 bCol = mix(vec3(0.012, 0.042, 0.006), vec3(0.115, 0.265, 0.032) * sv, pow(max(vC, 1e-5), 0.85));
+                bCol += vec3(0.14, 0.22, 0.03) * (gustWave * vC * 0.52);
+                vec3 sunDir = safeNorm(uSunDirInt.xyz);
+                vec3 bN = safeNorm(mix(vec3(bladeR.z * 0.25, 0.85, -bladeR.x * 0.25), vec3(0.0, 1.0, 0.0), 0.62));
+                float sLit = 0.42 + 0.58 * clamp(dot(bN, sunDir), 0.0, 1.0);
+                float backSun = pow(max(clamp(dot(-camFwd, sunDir), 0.0, 1.0), 1e-5), 3.0) * vC * 0.22;
+                vColor = bCol * sLit * cShadow * mix(ao, 1.0, vC * 0.45)
+                    + vec3(0.34, 0.52, 0.08) * backSun * cShadow
+                    + pt * mix(0.08, 0.20, vC);
                 vUv = vec2(0.0, vC);
                 vKindFog = vec2(0.0, fog);
-                vPhaseBloom = vec2(phase, clamp((pt.r + pt.g + pt.b) * 0.045 * vC, 0.0, 0.26));
+                vPhaseBloom = vec2(phase, clamp((pt.r + pt.g + pt.b) * 0.032 * vC, 0.0, 0.18));
                 vPtGlow = pt;
                 gl_Position = clipZoToGl(uVP * vec4(wp, 1.0));
                 return;
             }
 
-            vec3 headP = baseP + vec3((lean.x * 0.50 + swayX * 0.78) * effSc, 0.26 * effSc, (lean.y * 0.50 + swayZ * 0.78) * effSc);
+            vec3 headP = baseP + vec3((lean.x * 0.50 + swayX * 0.80 + partDir.x * 0.5) * effSc, 0.25 * effSc, (lean.y * 0.50 + swayZ * 0.80 + partDir.y * 0.5) * effSc);
             if (vid >= 6) {
-                float sw = 0.008 * sc;
+                float sw = 0.006 * sc;
                 vec3 wp = vid == 6 ? baseP - camRight * sw : (vid == 7 ? baseP + camRight * sw : headP);
                 float vc = vid == 8 ? 1.0 : 0.0;
-                vColor = mix(vec3(0.02, 0.075, 0.01), vec3(0.08, 0.20, 0.028), vc) + pt * 0.12;
+                vColor = mix(vec3(0.018, 0.068, 0.010), vec3(0.075, 0.195, 0.025), vc) * cShadow * ao + pt * 0.10;
                 vUv = vec2(0.0, vc);
                 vKindFog = vec2(3.0, fog);
                 vPhaseBloom = vec2(phase, 0.0);
@@ -1203,16 +1401,16 @@ function createWebGL2Renderer(canvas, geometry) {
                 return;
             }
             vec2 quv = vid == 0 ? vec2(-1.0, -1.0) : (vid == 1 ? vec2(1.0, -1.0) : (vid == 2 ? vec2(-1.0, 1.0) : (vid == 3 ? vec2(1.0, -1.0) : (vid == 4 ? vec2(1.0, 1.0) : vec2(-1.0, 1.0)))));
-            float fR = 0.048 * sc * mix(1.0, 1.24, smoothstep(5.0, 18.0, dist));
-            vec3 headUp = safeNorm(mix(camUp, vec3(0.0, 1.0, 0.0), 0.22));
-            vec3 wp = headP + (camRight * quv.x + headUp * (quv.y * 0.84)) * fR;
+            float fR = 0.040 * sc * mix(1.0, 1.18, smoothstep(5.0, 18.0, dist));
+            vec3 headUp = safeNorm(mix(camUp, vec3(0.0, 1.0, 0.0), 0.24));
+            vec3 wp = headP + (camRight * quv.x + headUp * (quv.y * 0.86)) * fR;
             vec4 clip = uVP * vec4(wp, 1.0);
             clip.z -= 0.00025 * clip.w;
             gl_Position = clipZoToGl(clip);
-            vColor = vec3(1.0);
+            vColor = vec3(cShadow);
             vUv = quv;
             vKindFog = vec2(kind, fog);
-            vPhaseBloom = vec2(phase, clamp((pt.r + pt.g + pt.b) * 0.02, 0.0, 0.10));
+            vPhaseBloom = vec2(phase, clamp((pt.r + pt.g + pt.b) * 0.02, 0.0, 0.08));
             vPtGlow = pt;
         }`,
         `#version 300 es
@@ -1231,7 +1429,7 @@ function createWebGL2Renderer(canvas, geometry) {
             float kind = vKindFog.x;
             if (kind < -0.5) discard;
             float fog = vKindFog.y;
-            vec3 fogCol = vec3(0.24, 0.36, 0.54);
+            vec3 fogCol = vec3(0.14, 0.25, 0.42);
             if (kind < 0.5 || kind > 2.5) {
                 vec3 col = mix(vColor, fogCol, fog);
                 if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(col * uExposure)), 1.0);
@@ -1245,11 +1443,12 @@ function createWebGL2Renderer(canvas, geometry) {
             float pWave = abs(cos(ang * petals * 0.5 + phase));
             float pR = 0.42 + 0.56 * pow(max(pWave, 1e-5), 0.72);
             if (r > pR) discard;
-            vec3 pBase = kind > 1.5 ? vec3(0.84, 0.76, 0.54) : vec3(0.76, 0.80, 0.84);
-            vec3 pCol = pBase * mix(0.84, 1.04, smoothstep(0.26, 0.85, r)) + vPtGlow * 0.08;
+            float cShadow = vColor.x;
+            vec3 pBase = kind > 1.5 ? vec3(0.90, 0.82, 0.58) : vec3(0.86, 0.89, 0.94);
+            vec3 pCol = pBase * mix(0.82, 1.02, smoothstep(0.26, 0.80, r)) * cShadow + vPtGlow * 0.14;
             float discM = 1.0 - smoothstep(0.24, 0.34, r);
-            vec3 discCol = mix(vec3(0.78, 0.44, 0.03), vec3(0.92, 0.64, 0.08), 1.0 - clamp(r / 0.30, 0.0, 1.0));
-            vec3 col = mix(mix(pCol, discCol, discM), fogCol, fog * 0.55);
+            vec3 discCol = vec3(0.88, 0.48, 0.02) * cShadow;
+            vec3 col = mix(mix(pCol, discCol, discM), fogCol, fog * 0.42);
             if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(col * uExposure)), 1.0);
             else fragColor = vec4(col, vPhaseBloom.y * (1.0 - fog));
         }`, 'grass');
@@ -1300,42 +1499,40 @@ function createWebGL2Renderer(canvas, geometry) {
             float vShade = vVertCol.x;
             vec3 n = safeNorm(vWorldN);
             vec3 v = safeNorm(uCamPosTime.xyz - vWorldP);
+            if (dot(n, v) < 0.0) n = -n;
             vec3 l = safeNorm(uSunDirInt.xyz);
-            vec3 h = safeNorm(l + v);
-            float ndl = max(dot(n, l), 0.0);
-            float ndh = max(dot(n, h), 1e-5);
-            float ndv = max(dot(n, v), 0.0);
+            float ndl = clamp(dot(n, l), 0.0, 1.0);
+            float ndv = clamp(dot(n, v), 0.0, 1.0);
             float oneM = max(1.0 - ndv, 1e-5);
 
+            vec3 linAlbedo = pow(max(uAlbedoRough.rgb, vec3(1e-5)), vec3(2.15));
+            vec3 linEmissive = pow(max(uEmissiveMetal.rgb, vec3(1e-5)), vec3(2.0));
+
+            // Obsidian eye pill: protected from both bloom and DoF blur (negative alpha).
             if (matId > 0.5 && matId < 1.5) {
-                float eSpec = pow(ndh, 88.0) * 0.72;
-                float eRim = pow(oneM, 4.0) * 0.045;
-                vec3 eCol = vec3(0.008, 0.010, 0.014) + vec3(eSpec + eRim);
+                float eRim = pow(oneM, 4.0) * 0.025;
+                vec3 eCol = vec3(0.004, 0.005, 0.008) + linAlbedo * eRim;
                 if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(eCol * uExposure)), 1.0);
                 else fragColor = vec4(eCol, -1.0);
                 return;
             }
             if (matId > 1.5 && matId < 2.5) {
-                vec3 cCol = vec3(1.12, 1.15, 1.20);
+                vec3 cCol = vec3(0.95, 0.97, 1.0);
                 if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(cCol * uExposure)), 1.0);
-                else fragColor = vec4(cCol, 0.22);
+                else fragColor = vec4(cCol, 0.08);
                 return;
             }
-            vec3 base = matId > 2.5 ? mix(uAlbedoRough.rgb, vec3(0.40, 1.00, 0.44), 0.30) : uAlbedoRough.rgb;
-            vec3 richBase = pow(max(base, vec3(1e-5)), vec3(1.85));
-            float fresnel = pow(oneM, max(uParams.y, 1.2));
-            float wrapDiff = 0.32 + 0.68 * ndl;
-            float lowerAo = 0.62 + 0.38 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-            float sss = pow(max(dot(v, -l), 1e-5), 3.0) * 0.22 + (1.0 - ndl) * 0.14;
-            float specExp = mix(84.0, 22.0, clamp(uAlbedoRough.w, 0.08, 1.0));
-            vec3 skyB = vec3(0.24, 0.38, 0.62) * (0.04 + 0.08 * max(n.y, 0.0));
-            vec3 col = richBase * (0.72 * wrapDiff * vShade * lowerAo + sss * 0.36) + richBase * skyB;
-            col += vec3(0.96, 0.98, 1.00) * (pow(ndh, specExp) * 0.58 + pow(ndh, 14.0) * 0.07);
-            vec3 rimCol = matId > 2.5 ? mix(uEmissiveMetal.rgb, vec3(0.42, 1.05, 0.48), 0.25) : uEmissiveMetal.rgb;
-            col += pow(max(rimCol, vec3(1e-5)), vec3(1.65)) * (0.055 + fresnel * 0.54);
-            col += mix(richBase, vec3(0.92, 0.96, 1.0), 0.32) * (fresnel * 0.16);
-            col += evalPointLights(vWorldP, n, 0.35) * richBase * 0.06;
-            float bw = clamp(0.22 + fresnel * 0.72 + (matId > 2.5 ? 0.20 : 0.0), 0.0, 1.0);
+
+            bool isAccent = matId > 2.5;
+            vec3 tint = isAccent ? mix(linAlbedo, vec3(0.94, 0.96, 0.98), 0.42) : linAlbedo;
+            float wrapDiff = 0.36 + 0.64 * ndl;
+            float fresnel = pow(oneM, 2.2);
+            float innerCore = pow(max(ndv, 1e-5), 1.35);
+            float meadowBounce = clamp(-n.y, 0.0, 1.0) * 0.06;
+            vec3 bodyCol = tint * (0.58 * wrapDiff * vShade + 0.34 * innerCore) + vec3(0.06, 0.16, 0.03) * meadowBounce;
+            vec3 glowCol = linEmissive * (0.14 + fresnel * 1.15) + (isAccent ? tint * 0.18 : vec3(0.0));
+            vec3 col = bodyCol + glowCol + evalPointLights(vWorldP, n, 0.35) * tint * 0.04;
+            float bw = clamp(0.18 + fresnel * 0.78 + (isAccent ? 0.14 : 0.0), 0.0, 1.0);
             if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(col * uExposure)), 1.0);
             else fragColor = vec4(col, bw);
         }`, 'char');
@@ -1357,10 +1554,10 @@ function createWebGL2Renderer(canvas, geometry) {
             vec3 cRight = safeNorm(cross(vec3(0.0, 1.0, 0.0), safeNorm(vec3(toCam.x, 0.0, toCam.z))));
             vec3 cFwd = safeNorm(toCam);
             vec3 cUp = safeNorm(cross(cRight, cFwd));
-            vec3 wp = center - cFwd * 0.36 + (cRight * q.x + cUp * q.y) * (uPosRad.w * 0.62);
+            vec3 wp = center - cFwd * 0.36 + (cRight * q.x + cUp * q.y) * (uPosRad.w * 0.60);
             gl_Position = clipZoToGl(uVP * vec4(wp, 1.0));
             vUv = q;
-            vColor = pow(max(uColInt.rgb, vec3(1e-5)), vec3(1.65)) * (uColInt.w * 0.085);
+            vColor = pow(max(uColInt.rgb, vec3(1e-5)), vec3(2.15)) * (uColInt.w * 0.11);
         }`,
         `#version 300 es
         precision highp float;
@@ -1370,7 +1567,7 @@ function createWebGL2Renderer(canvas, geometry) {
         void main() {
             float r2 = dot(vUv, vUv);
             if (r2 >= 1.0) discard;
-            float fall = exp(-r2 * 4.0) * (1.0 - r2);
+            float fall = exp(-r2 * 4.2) * (1.0 - r2);
             fragColor = vec4(vColor * fall, 0.0);
         }`, 'halo');
 
@@ -1413,17 +1610,53 @@ function createWebGL2Renderer(canvas, geometry) {
         in vec2 vUv;
         uniform sampler2D uHdr;
         uniform sampler2D uBloom;
+        uniform sampler2D uDepth;
+        uniform sampler2D uDof;
+        uniform float uHasDepth;
+        uniform vec2 uNearFar;
+        uniform vec2 uTexel;
+        uniform vec3 uCamPos;
         uniform float uBloomStrength;
         uniform vec3 uBloomTint;
         uniform float uExposure;
         out vec4 fragColor;
         ${GLSL_TONEMAP_FUNCS}
+        float linearizeDepth(float z, float zNear, float zFar) {
+            return (zNear * zFar) / max(zFar - z * (zFar - zNear), 1e-4);
+        }
         void main() {
             vec4 hdr = texture(uHdr, vUv);
-            vec3 bloom = texture(uBloom, vUv).rgb;
             float eyeMask = clamp(-hdr.a, 0.0, 1.0);
-            float bs = uBloomStrength * 0.62 * (1.0 - eyeMask * 0.96);
-            vec3 col = max(hdr.rgb, vec3(0.0)) + bloom * uBloomTint * bs;
+            vec3 sceneCol = max(hdr.rgb, vec3(0.0));
+
+            if (uHasDepth > 0.5) {
+                float rawZ = texture(uDepth, vUv).r;
+                float linZ = linearizeDepth(rawZ, max(uNearFar.x, 0.05), max(uNearFar.y, 20.0));
+                float focusZ = clamp(length(uCamPos - vec3(0.0, 0.65, -0.15)), 3.2, 10.0);
+                float fgCoC = smoothstep(focusZ - 0.35, focusZ - 3.1, linZ);
+                float bgCoC = smoothstep(focusZ + 6.5, focusZ + 38.0, linZ) * 0.26;
+                float coc = max(fgCoC, bgCoC) * (1.0 - eyeMask);
+                if (coc > 0.02) {
+                    float rad = coc * 2.2;
+                    vec3 discAcc = sceneCol;
+                    discAcc += max(texture(uHdr, vUv + vec2( 1.0,  0.0) * uTexel * rad).rgb, vec3(0.0));
+                    discAcc += max(texture(uHdr, vUv + vec2(-1.0,  0.0) * uTexel * rad).rgb, vec3(0.0));
+                    discAcc += max(texture(uHdr, vUv + vec2( 0.0,  1.0) * uTexel * rad).rgb, vec3(0.0));
+                    discAcc += max(texture(uHdr, vUv + vec2( 0.0, -1.0) * uTexel * rad).rgb, vec3(0.0));
+                    discAcc += max(texture(uHdr, vUv + vec2( 0.7,  0.7) * uTexel * rad).rgb, vec3(0.0));
+                    discAcc += max(texture(uHdr, vUv + vec2(-0.7,  0.7) * uTexel * rad).rgb, vec3(0.0));
+                    discAcc += max(texture(uHdr, vUv + vec2( 0.7, -0.7) * uTexel * rad).rgb, vec3(0.0));
+                    discAcc += max(texture(uHdr, vUv + vec2(-0.7, -0.7) * uTexel * rad).rgb, vec3(0.0));
+                    discAcc *= (1.0 / 9.0);
+                    vec3 wideBlur = max(texture(uDof, vUv).rgb, vec3(0.0));
+                    vec3 bokehCol = mix(discAcc, wideBlur, smoothstep(0.12, 0.72, coc));
+                    sceneCol = mix(sceneCol, bokehCol, clamp(coc * 1.15, 0.0, 1.0));
+                }
+            }
+
+            vec3 bloom = texture(uBloom, vUv).rgb;
+            float bs = uBloomStrength * 0.65 * (1.0 - eyeMask * 0.96);
+            vec3 col = sceneCol + bloom * uBloomTint * bs;
             col = acesFilmic(col * uExposure);
             vec2 vuv = (vUv - vec2(0.5, 0.52)) * vec2(1.05, 1.0);
             col *= 1.0 - smoothstep(0.45, 0.98, dot(vuv, vuv)) * 0.14;
@@ -1445,7 +1678,7 @@ function createWebGL2Renderer(canvas, geometry) {
     const haloU = cacheLocs(haloProg, ['uVP', 'uCamPosTime', 'uPosRad', 'uColInt']);
     const extractU = cacheLocs(extractProg, ['uSrc']);
     const blurU = cacheLocs(blurProg, ['uSrc', 'uStep']);
-    const tonemapU = cacheLocs(tonemapProg, ['uHdr', 'uBloom', 'uBloomStrength', 'uBloomTint', 'uExposure']);
+    const tonemapU = cacheLocs(tonemapProg, ['uHdr', 'uBloom', 'uDepth', 'uDof', 'uHasDepth', 'uNearFar', 'uTexel', 'uCamPos', 'uBloomStrength', 'uBloomTint', 'uExposure']);
 
     // Geometry VAOs
     const meshVao = gl.createVertexArray();
@@ -1467,7 +1700,7 @@ function createWebGL2Renderer(canvas, geometry) {
     gl.bindVertexArray(grassVao);
     const grassBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, grassBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, 16384 * 32, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, 32768 * 32, gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, 0);
     gl.vertexAttribDivisor(0, 1);
@@ -1491,20 +1724,34 @@ function createWebGL2Renderer(canvas, geometry) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
         let rbo = null;
+        let depthTex = null;
         if (withDepth) {
-            rbo = gl.createRenderbuffer();
-            gl.bindRenderbuffer(gl.RENDERBUFFER, rbo);
-            gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
-            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rbo);
+            depthTex = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, depthTex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                gl.deleteTexture(depthTex);
+                depthTex = null;
+                rbo = gl.createRenderbuffer();
+                gl.bindRenderbuffer(gl.RENDERBUFFER, rbo);
+                gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+                gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rbo);
+            }
         }
         const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        return { tex, fbo, rbo, ok };
+        return { tex, depthTex, fbo, rbo, ok };
     };
 
     const freeTarget = (t) => {
         if (!t) return;
         if (t.tex) gl.deleteTexture(t.tex);
+        if (t.depthTex) gl.deleteTexture(t.depthTex);
         if (t.rbo) gl.deleteRenderbuffer(t.rbo);
         if (t.fbo) gl.deleteFramebuffer(t.fbo);
     };
@@ -1512,12 +1759,16 @@ function createWebGL2Renderer(canvas, geometry) {
     let hdrT = null;
     let bloomA = null;
     let bloomB = null;
+    let dofA = null;
+    let dofB = null;
     let fboReady = false;
     let curW = 0;
     let curH = 0;
     let bw = 1;
     let bh = 1;
-    let grassBufCap = 16384;
+    let dw = 1;
+    let dh = 1;
+    let grassBufCap = 32768;
     let lost = false;
 
     canvas.addEventListener('webglcontextlost', (e) => {
@@ -1536,19 +1787,27 @@ function createWebGL2Renderer(canvas, geometry) {
         freeTarget(hdrT);
         freeTarget(bloomA);
         freeTarget(bloomB);
+        freeTarget(dofA);
+        freeTarget(dofB);
         fboReady = false;
         if (useHdr) {
             bw = Math.max(1, Math.floor(nw * 0.25));
             bh = Math.max(1, Math.floor(nh * 0.25));
+            dw = Math.max(1, Math.floor(nw * 0.5));
+            dh = Math.max(1, Math.floor(nh * 0.5));
             hdrT = createTarget(nw, nh, true);
             bloomA = createTarget(bw, bh, false);
             bloomB = createTarget(bw, bh, false);
-            fboReady = hdrT.ok && bloomA.ok && bloomB.ok;
+            dofA = createTarget(dw, dh, false);
+            dofB = createTarget(dw, dh, false);
+            fboReady = hdrT.ok && bloomA.ok && bloomB.ok && dofA.ok && dofB.ok;
             if (!fboReady) {
                 freeTarget(hdrT);
                 freeTarget(bloomA);
                 freeTarget(bloomB);
-                hdrT = bloomA = bloomB = null;
+                freeTarget(dofA);
+                freeTarget(dofB);
+                hdrT = bloomA = bloomB = dofA = dofB = null;
             }
         }
     };
@@ -1576,6 +1835,8 @@ function createWebGL2Renderer(canvas, geometry) {
         const wind = u[54];
         const fogCol = u.subarray(56, 60);
         const bloomTint = u.subarray(60, 63);
+        const zNear = u[59];
+        const zFar = u[63];
         const exposure = groundAmbExp[3];
 
         const lc = Math.min(frame.pointLightCount, MAX_POINT_LIGHTS_GL);
@@ -1697,7 +1958,7 @@ function createWebGL2Renderer(canvas, geometry) {
 
         if (!fboReady) return;
 
-        // Post-processing: quarter-res weighted Gaussian bloom + ACES Filmic tonemap
+        // Post-processing: quarter-res bloom + half-res DoF bokeh + ACES Filmic tonemap
         gl.disable(gl.DEPTH_TEST);
         gl.bindVertexArray(emptyVao);
 
@@ -1724,6 +1985,21 @@ function createWebGL2Renderer(canvas, geometry) {
             gl.drawArrays(gl.TRIANGLES, 0, 3);
         }
 
+        // Smooth 4-pass half-res separable DoF bokeh blur (zero grid artifacts)
+        gl.viewport(0, 0, dw, dh);
+        const dofPasses = [
+            [dofB.fbo, hdrT.tex, 1.0 / dw, 0],
+            [dofA.fbo, dofB.tex, 0, 1.0 / dh],
+            [dofB.fbo, dofA.tex, 1.8 / dw, 0],
+            [dofA.fbo, dofB.tex, 0, 1.8 / dh],
+        ];
+        for (const [fbo, srcTex, sx, sy] of dofPasses) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+            gl.bindTexture(gl.TEXTURE_2D, srcTex);
+            gl.uniform2f(blurU.uStep, sx, sy);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
+
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.viewport(0, 0, curW, curH);
         gl.useProgram(tonemapProg);
@@ -1733,6 +2009,16 @@ function createWebGL2Renderer(canvas, geometry) {
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, bloomA.tex);
         gl.uniform1i(tonemapU.uBloom, 1);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, hdrT.depthTex || hdrT.tex);
+        gl.uniform1i(tonemapU.uDepth, 2);
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, dofA.tex);
+        gl.uniform1i(tonemapU.uDof, 3);
+        gl.uniform1f(tonemapU.uHasDepth, hdrT.depthTex ? 1.0 : 0.0);
+        gl.uniform2f(tonemapU.uNearFar, zNear, zFar);
+        gl.uniform2f(tonemapU.uTexel, 1 / curW, 1 / curH);
+        gl.uniform3f(tonemapU.uCamPos, camPosTime[0], camPosTime[1], camPosTime[2]);
         gl.uniform1f(tonemapU.uBloomStrength, skyHorizon[3]);
         gl.uniform3fv(tonemapU.uBloomTint, bloomTint);
         gl.uniform1f(tonemapU.uExposure, exposure);
@@ -1743,6 +2029,8 @@ function createWebGL2Renderer(canvas, geometry) {
         freeTarget(hdrT);
         freeTarget(bloomA);
         freeTarget(bloomB);
+        freeTarget(dofA);
+        freeTarget(dofB);
         gl.deleteBuffer(vb);
         gl.deleteBuffer(ib);
         gl.deleteBuffer(grassBuf);
@@ -1766,6 +2054,7 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         onStats = () => {},
         onStepChange = () => {},
         onAvatarTalk = () => {},
+        onAvatarSpawn = () => {},
         onRandomize = () => {},
         onError = () => {},
         wasmUrl = './hemoglobin.wasm',
@@ -1968,12 +2257,18 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
     };
 
     let currentSeed = 42n;
-    let currentGrass = 12000;
-    let currentFlowers = 1800;
+    let currentGrass = 22000;
+    let currentFlowers = 3600;
 
     const setAvatar = (idx, archetype, paletteIdx) => {
         wasm.setAvatar(idx, archetype, paletteIdx);
         wasm.triggerTalk(idx);
+    };
+
+    const spawnFromCloud = () => {
+        const count = wasm.spawnFromCloud();
+        onAvatarSpawn(count);
+        return count;
     };
 
     const setDensity = (grassCount, flowerCount) => {
@@ -1993,6 +2288,7 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         });
         onStats({
             ...latestFrame.stats,
+            avatarCount: wasm.avatarCount,
             fps: fpsSmooth,
             backend: renderer.backend,
             backendLabel: renderer.label,
@@ -2023,6 +2319,7 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
             lastStatsEmit = now;
             onStats({
                 ...latestFrame.stats,
+                avatarCount: wasm.avatarCount,
                 fps: fpsSmooth,
                 backend: renderer.backend,
                 backendLabel: renderer.label,
@@ -2042,9 +2339,10 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         get step() { return currentStep; },
         get grassCount() { return currentGrass; },
         get flowerCount() { return currentFlowers; },
+        get avatarCount() { return wasm.avatarCount; },
         get stats() {
             return latestFrame
-                ? { ...latestFrame.stats, fps: Math.round(fpsSmooth * 10) / 10, backend: renderer.backend }
+                ? { ...latestFrame.stats, avatarCount: wasm.avatarCount, fps: Math.round(fpsSmooth * 10) / 10, backend: renderer.backend }
                 : null;
         },
         get anchors() {
@@ -2053,6 +2351,7 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         setStep,
         randomize,
         setAvatar,
+        spawnFromCloud,
         setDensity,
         triggerTalk,
         orbit: (dx, dy, zoom = 0) => wasm.orbitCamera(dx, dy, zoom),
@@ -2069,12 +2368,14 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         backendLabel: renderer.label,
         wasmRawBytes: wasm.rawBytes,
         wasmGzipBytes: wasm.gzipBytes,
+        avatarCount: wasm.avatarCount,
         anchors: latestFrame.anchors,
         stats: latestFrame.stats,
     });
     onFrame({ anchors: latestFrame.anchors, step: currentStep, timeSec: latestFrame.uniforms[35] });
     onStats({
         ...latestFrame.stats,
+        avatarCount: wasm.avatarCount,
         fps: 60,
         backend: renderer.backend,
         backendLabel: renderer.label,
@@ -2109,6 +2410,8 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         setStep,
         randomize,
         setAvatar,
+        spawnFromCloud,
+        get avatarCount() { return wasm.avatarCount; },
         setDensity,
         triggerTalk,
         orbit: debugHandle.orbit,

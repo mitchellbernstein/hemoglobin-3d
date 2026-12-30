@@ -20,7 +20,7 @@ pub fn hemo_create(width: u32, height: u32, seed: u64) -> u64 {
     let h = if height == 0u32 { 720u32 } else { height }
     let scene = scene_new(w, h, seed, DEFAULT_GRASS_COUNT, DEFAULT_FLOWER_COUNT)
     let total_g = scene.grass_data.len().to_u32()
-    let fb = frame_buffers_new(total_g, scene.avatars.len().to_u32())
+    let fb = frame_buffers_new(total_g, MAX_AVATARS)
     compile_frame(scene, mut fb)
     let inst = EngineInstance { scene, fb }
     match std.hot.try_box_new(move inst) {
@@ -38,7 +38,7 @@ pub fn hemo_create_ex(width: u32, height: u32, seed: u64, grass_count: u32, flow
     let fc = std.num.clamp(flower_count, 0u32, 15000u32)
     let scene = scene_new(w, h, seed, gc, fc)
     let total_g = scene.grass_data.len().to_u32()
-    let fb = frame_buffers_new(total_g, scene.avatars.len().to_u32())
+    let fb = frame_buffers_new(total_g, MAX_AVATARS)
     compile_frame(scene, mut fb)
     let inst = EngineInstance { scene, fb }
     match std.hot.try_box_new(move inst) {
@@ -136,6 +136,28 @@ pub fn hemo_set_avatar(handle: u64, idx: u32, archetype: u32, palette_idx: u32) 
         compile_frame(inst.scene, mut inst.fb)
         1u32
     }
+}
+
+/// Spawn a new glowing companion dropping down from the hero cumulus cloud (zero heap allocs).
+@export("hemo_spawn_from_cloud")
+pub fn hemo_spawn_from_cloud(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box_mut<EngineInstance, u32>(handle) { mut inst =>
+        let count = scene_spawn_from_cloud(mut inst.scene)
+        compile_frame(inst.scene, mut inst.fb)
+        count
+    }
+    res ?? 0u32
+}
+
+/// Return current number of live meadow companions (`4..=MAX_AVATARS`).
+@export("hemo_avatar_count")
+pub fn hemo_avatar_count(handle: u64) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res = std.hot.try_with_box<EngineInstance, u32>(handle) { inst =>
+        inst.scene.avatars.len().to_u32()
+    }
+    res ?? 0u32
 }
 
 /// Copy `FrameUniforms` (16 x vec4 = 256B = 64 f32) into caller's float buffer. Returns floats written.

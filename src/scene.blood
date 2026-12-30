@@ -8,9 +8,10 @@ namespace hemoglobin
 pub const MEADOW_CHUNK_SIDE: u32 = 8u32
 pub const MEADOW_CHUNK_COUNT: u32 = 64u32
 
-/// Default grass and flower counts for real-time interactive rendering.
-pub const DEFAULT_GRASS_COUNT: u32 = 12000u32
-pub const DEFAULT_FLOWER_COUNT: u32 = 1800u32
+/// Default grass, wildflower, and pre-allocated companion capacities.
+pub const MAX_AVATARS: u32 = 12u32
+pub const DEFAULT_GRASS_COUNT: u32 = 22000u32
+pub const DEFAULT_FLOWER_COUNT: u32 = 3600u32
 
 /// A single normalized frustum plane `dot(normal, p) + d >= 0` means inside.
 @derive(Copy)
@@ -223,7 +224,7 @@ pub fn archetype_mesh_id(arch: u32) -> u32 {
     }
 }
 
-/// A glowing stylized 3D character avatar sitting in the meadow.
+/// A glowing stylized 3D character avatar living and roaming in the meadow.
 @derive(Copy)
 pub struct CharacterAvatar {
     pub id: u32
@@ -247,6 +248,15 @@ pub struct CharacterAvatar {
     pub current_y: f32
     pub current_yaw: f32
     pub current_squash: f32
+    pub goal_x: f32
+    pub goal_z: f32
+    pub vel_x: f32
+    pub vel_z: f32
+    pub move_timer: f32
+    pub hop_phase: f32
+    pub drop_t: f32
+    pub spawn_from_x: f32
+    pub spawn_from_z: f32
 }
 
 /// Packed RGBA8 color for UI speech bubble border / avatar badge accents.
@@ -283,6 +293,7 @@ pub struct Scene {
     pub seed: u64
     pub frame_index: u32
     pub last_step_ns: u32
+    pub spawn_seq: u64
 }
 
 /// Fast deterministic hash to `[0, 1)`.
@@ -297,76 +308,66 @@ pub fn hash01(seed: u64, idx: u64, channel: u64) -> f32 {
     (h & 0x00FF_FFFFu32).to_f32() / 16777216.0f32
 }
 
-/// Default trio matching the iconic glowing meadow companions:
-/// 0 = lime-green Blob (left), 1 = emerald Sprout (center speaker), 2 = sapphire Droplet (right).
+priv fn make_avatar(
+    id: u32,
+    arch: u32,
+    x: f32,
+    z: f32,
+    yaw: f32,
+    scale: f32,
+    phase: f32,
+    bob_freq: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+    glow_intensity: f32,
+    glow_radius: f32,
+    talk_rest: f32,
+    move_timer: f32,
+) -> CharacterAvatar {
+    CharacterAvatar {
+        id,
+        archetype: arch,
+        base_x: x,
+        base_z: z,
+        base_yaw: yaw,
+        scale,
+        phase,
+        bob_freq,
+        albedo_r: r * 0.94f32,
+        albedo_g: g * 0.94f32,
+        albedo_b: b * 0.94f32,
+        glow_r: r,
+        glow_g: g,
+        glow_b: b,
+        glow_intensity,
+        glow_radius,
+        squash: motion.rest(1.0f32),
+        talk_energy: motion.rest(talk_rest),
+        current_y: terrain_height(x, z) + 0.08f32,
+        current_yaw: yaw,
+        current_squash: 1.0f32,
+        goal_x: x,
+        goal_z: z,
+        vel_x: 0.0f32,
+        vel_z: 0.0f32,
+        move_timer,
+        hop_phase: phase,
+        drop_t: 0.0f32,
+        spawn_from_x: x,
+        spawn_from_z: z,
+    }
+}
+
+/// Default quartet matching the vibrant glowing meadow companions:
+/// 0 = emerald Sprout (back-left), 1 = coral-pink Bunny (front-left),
+/// 2 = lime Bear (center), 3 = sapphire Droplet (right).
 pub fn default_trio_avatars() -> Vec<CharacterAvatar> {
-    let out = Vec.with_capacity<CharacterAvatar>(3u64)
-    let x0 = -1.78f32
-    let z0 = -0.15f32
-    let x1 = 0.0f32
-    let z1 = -0.35f32
-    let x2 = 1.78f32
-    let z2 = -0.12f32
-
-    out.push(CharacterAvatar {
-        id: 0u32,
-        archetype: ARCHETYPE_BLOB,
-        base_x: x0,
-        base_z: z0,
-        base_yaw: 0.34f32,
-        scale: 0.92f32,
-        phase: 0.2f32,
-        bob_freq: 2.0f32,
-        albedo_r: 0.54f32, albedo_g: 0.94f32, albedo_b: 0.14f32,
-        glow_r: 0.62f32, glow_g: 1.0f32, glow_b: 0.18f32,
-        glow_intensity: 2.65f32,
-        glow_radius: 2.4f32,
-        squash: motion.rest(1.0f32),
-        talk_energy: motion.rest(0.0f32),
-        current_y: terrain_height(x0, z0) + 0.08f32,
-        current_yaw: 0.34f32,
-        current_squash: 1.0f32,
-    })
-
-    out.push(CharacterAvatar {
-        id: 1u32,
-        archetype: ARCHETYPE_SPROUT,
-        base_x: x1,
-        base_z: z1,
-        base_yaw: 0.0f32,
-        scale: 1.02f32,
-        phase: 1.4f32,
-        bob_freq: 2.3f32,
-        albedo_r: 0.14f32, albedo_g: 0.90f32, albedo_b: 0.42f32,
-        glow_r: 0.18f32, glow_g: 1.0f32, glow_b: 0.46f32,
-        glow_intensity: 3.1f32,
-        glow_radius: 2.8f32,
-        squash: motion.rest(1.0f32),
-        talk_energy: motion.rest(1.0f32),
-        current_y: terrain_height(x1, z1) + 0.12f32,
-        current_yaw: 0.0f32,
-        current_squash: 1.0f32,
-    })
-
-    out.push(CharacterAvatar {
-        id: 2u32,
-        archetype: ARCHETYPE_DROPLET,
-        base_x: x2,
-        base_z: z2,
-        base_yaw: -0.34f32,
-        scale: 0.96f32,
-        phase: 2.6f32,
-        bob_freq: 1.9f32,
-        albedo_r: 0.12f32, albedo_g: 0.46f32, albedo_b: 0.98f32,
-        glow_r: 0.18f32, glow_g: 0.56f32, glow_b: 1.0f32,
-        glow_intensity: 2.85f32,
-        glow_radius: 2.5f32,
-        squash: motion.rest(1.0f32),
-        talk_energy: motion.rest(0.0f32),
-        current_y: terrain_height(x2, z2) + 0.08f32,
-        current_yaw: -0.34f32,
-        current_squash: 1.0f32,
-    })
+    let out = Vec.with_capacity<CharacterAvatar>(MAX_AVATARS.to_u64())
+    out.push(make_avatar(0u32, ARCHETYPE_SPROUT, -1.65f32, -0.75f32, 0.28f32, 0.90f32, 0.2f32, 2.0f32, 0.16f32, 0.94f32, 0.44f32, 2.95f32, 2.6f32, 0.0f32, 2.4f32))
+    out.push(make_avatar(1u32, ARCHETYPE_STAR, -0.95f32, 0.45f32, 0.22f32, 0.94f32, 1.3f32, 2.3f32, 1.0f32, 0.32f32, 0.44f32, 3.15f32, 2.8f32, 1.0f32, 3.1f32))
+    out.push(make_avatar(2u32, ARCHETYPE_BLOB, 0.35f32, -0.50f32, -0.06f32, 1.02f32, 2.5f32, 2.1f32, 0.52f32, 0.96f32, 0.14f32, 3.05f32, 2.8f32, 0.0f32, 3.8f32))
+    out.push(make_avatar(3u32, ARCHETYPE_DROPLET, 2.05f32, -0.20f32, -0.34f32, 0.95f32, 3.7f32, 1.9f32, 0.14f32, 0.46f32, 1.0f32, 3.0f32, 2.7f32, 0.0f32, 4.4f32))
     out
 }
 
@@ -377,7 +378,7 @@ pub fn avatar_palette_color(idx: u32) -> (f32, f32, f32) {
         1u32 => (0.14f32, 0.94f32, 0.46f32) // Emerald
         2u32 => (0.16f32, 0.52f32, 1.0f32)  // Sapphire
         3u32 => (1.0f32, 0.80f32, 0.14f32)  // Sunburst Gold
-        4u32 => (0.98f32, 0.30f32, 0.52f32) // Coral Pink
+        4u32 => (1.0f32, 0.32f32, 0.44f32)  // Coral Pink
         5u32 => (0.66f32, 0.36f32, 1.0f32)  // Violet Glow
         6u32 => (0.14f32, 0.86f32, 0.98f32) // Cyan Mist
         7u32 => (1.0f32, 0.48f32, 0.16f32)  // Tangerine
@@ -386,7 +387,7 @@ pub fn avatar_palette_color(idx: u32) -> (f32, f32, f32) {
     }
 }
 
-/// Deterministically randomize the 3 meadow avatars using `seed` (in place, zero allocations!).
+/// Deterministically randomize all live meadow avatars using `seed` (in place, zero allocations!).
 pub fn scene_randomize_avatars(mut s: Scene, seed: u64) {
     s.seed = seed
     let count = s.avatars.len()
@@ -394,18 +395,17 @@ pub fn scene_randomize_avatars(mut s: Scene, seed: u64) {
         let arch = (hash01(seed, i, 1u64) * 5.0f32).to_u32() % 5u32
         let col_idx = (hash01(seed, i, 2u64) * 10.0f32).to_u32() + i.to_u32() * 3u32
         let (cr, cg, cb) = avatar_palette_color(col_idx)
-        let sc = 0.86f32 + hash01(seed, i, 3u64) * 0.24f32
+        let sc = 0.86f32 + hash01(seed, i, 3u64) * 0.22f32
         s.avatars[i].archetype = arch
         s.avatars[i].scale = sc
-        s.avatars[i].albedo_r = cr * 0.92f32
-        s.avatars[i].albedo_g = cg * 0.92f32
-        s.avatars[i].albedo_b = cb * 0.92f32
+        s.avatars[i].albedo_r = cr * 0.94f32
+        s.avatars[i].albedo_g = cg * 0.94f32
+        s.avatars[i].albedo_b = cb * 0.94f32
         s.avatars[i].glow_r = cr
         s.avatars[i].glow_g = cg
         s.avatars[i].glow_b = cb
-        s.avatars[i].glow_intensity = 2.65f32 + hash01(seed, i, 4u64) * 0.75f32
+        s.avatars[i].glow_intensity = 2.85f32 + hash01(seed, i, 4u64) * 0.65f32
         s.avatars[i].bob_freq = 1.8f32 + hash01(seed, i, 5u64) * 0.9f32
-        // Give each avatar a playful pop-in squash impulse!
         s.avatars[i].squash.v = 3.8f32
         motion.retarget(mut s.avatars[i].squash, 1.0f32)
     }
@@ -418,9 +418,9 @@ pub fn scene_set_avatar(mut s: Scene, idx: u32, archetype: u32, palette_idx: u32
     let target = (idx % count.to_u32()).to_u64()
     let (cr, cg, cb) = avatar_palette_color(palette_idx % 10u32)
     s.avatars[target].archetype = archetype % 5u32
-    s.avatars[target].albedo_r = cr * 0.92f32
-    s.avatars[target].albedo_g = cg * 0.92f32
-    s.avatars[target].albedo_b = cb * 0.92f32
+    s.avatars[target].albedo_r = cr * 0.94f32
+    s.avatars[target].albedo_g = cg * 0.94f32
+    s.avatars[target].albedo_b = cb * 0.94f32
     s.avatars[target].glow_r = cr
     s.avatars[target].glow_g = cg
     s.avatars[target].glow_b = cb
@@ -428,14 +428,105 @@ pub fn scene_set_avatar(mut s: Scene, idx: u32, archetype: u32, palette_idx: u32
     motion.retarget(mut s.avatars[target].squash, 1.0f32)
 }
 
-/// Build spatially bucketed meadow grass and wildflower instances across 8x8 chunks.
+/// Spawn a new glowing companion dropping down from the hero cumulus cloud (zero heap allocations).
+pub fn scene_spawn_from_cloud(mut s: Scene) -> u32 {
+    s.spawn_seq = s.spawn_seq + 1u64
+    let seq = s.spawn_seq
+    let h_seed = s.seed ^ (seq * 0x9E37_79B9u64)
+    let arch = (hash01(h_seed, seq, 11u64) * 5.0f32).to_u32() % 5u32
+    let pal = (hash01(h_seed, seq, 12u64) * 10.0f32).to_u32() + seq.to_u32()
+    let (cr, cg, cb) = avatar_palette_color(pal)
+    let gx = (hash01(h_seed, seq, 13u64) - 0.5f32) * 5.4f32
+    let gz = -1.35f32 + hash01(h_seed, seq, 14u64) * 2.45f32
+    let sc = 0.84f32 + hash01(h_seed, seq, 15u64) * 0.22f32
+
+    // Nudge landing spot away from existing companions so spawns fan out cleanly.
+    let n = s.avatars.len()
+    for j in 0..n {
+        let ex = s.avatars[j].goal_x
+        let ez = s.avatars[j].goal_z
+        let dx = gx - ex
+        let dz = gz - ez
+        let d2 = dx * dx + dz * dz
+        if d2 < 0.72f32 {
+            let push_dir = if dx >= 0.0f32 { 0.85f32 } else { -0.85f32 }
+            gx = std.f32.clamp(gx + push_dir, -2.8f32, 2.8f32)
+        }
+    }
+
+    let spawn_x = (hash01(h_seed, seq, 16u64) - 0.5f32) * 0.9f32
+    let spawn_z = -4.2f32
+    let cap = MAX_AVATARS.to_u64()
+    if s.avatars.len() < cap {
+        let new_id = s.avatars.len().to_u32()
+        let av = CharacterAvatar {
+            id: new_id,
+            archetype: arch,
+            base_x: spawn_x,
+            base_z: spawn_z,
+            base_yaw: 0.0f32,
+            scale: sc,
+            phase: hash01(h_seed, seq, 17u64) * std.f32.TAU,
+            bob_freq: 1.9f32 + hash01(h_seed, seq, 18u64) * 0.8f32,
+            albedo_r: cr * 0.94f32,
+            albedo_g: cg * 0.94f32,
+            albedo_b: cb * 0.94f32,
+            glow_r: cr,
+            glow_g: cg,
+            glow_b: cb,
+            glow_intensity: 3.05f32,
+            glow_radius: 2.6f32,
+            squash: motion.rest(1.15f32),
+            talk_energy: motion.rest(0.8f32),
+            current_y: 5.4f32,
+            current_yaw: 0.0f32,
+            current_squash: 1.15f32,
+            goal_x: gx,
+            goal_z: gz,
+            vel_x: 0.0f32,
+            vel_z: 0.0f32,
+            move_timer: 2.8f32 + hash01(h_seed, seq, 19u64) * 2.5f32,
+            hop_phase: hash01(h_seed, seq, 20u64) * std.f32.TAU,
+            drop_t: 1.0f32,
+            spawn_from_x: spawn_x,
+            spawn_from_z: spawn_z,
+        }
+        s.avatars.push(av)
+    } else {
+        let slot = 4u64 + ((seq - 1u64) % (cap - 4u64))
+        s.avatars[slot].archetype = arch
+        s.avatars[slot].base_x = spawn_x
+        s.avatars[slot].base_z = spawn_z
+        s.avatars[slot].scale = sc
+        s.avatars[slot].albedo_r = cr * 0.94f32
+        s.avatars[slot].albedo_g = cg * 0.94f32
+        s.avatars[slot].albedo_b = cb * 0.94f32
+        s.avatars[slot].glow_r = cr
+        s.avatars[slot].glow_g = cg
+        s.avatars[slot].glow_b = cb
+        s.avatars[slot].goal_x = gx
+        s.avatars[slot].goal_z = gz
+        s.avatars[slot].vel_x = 0.0f32
+        s.avatars[slot].vel_z = 0.0f32
+        s.avatars[slot].current_y = 5.4f32
+        s.avatars[slot].current_squash = 1.15f32
+        s.avatars[slot].drop_t = 1.0f32
+        s.avatars[slot].spawn_from_x = spawn_x
+        s.avatars[slot].spawn_from_z = spawn_z
+        s.avatars[slot].squash = motion.rest(1.15f32)
+        s.avatars[slot].talk_energy = motion.rest(0.8f32)
+    }
+    s.avatars.len().to_u32()
+}
+
+/// Build spatially bucketed meadow grass and Perlin-clustered wildflower drifts across 8x8 chunks.
 pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Vec<GrassInstance>, Vec<MeadowChunk>) {
     let total = grass_count + flower_count
     let data = Vec.with_capacity<GrassInstance>(total.to_u64())
     let chunks = Vec.with_capacity<MeadowChunk>(MEADOW_CHUNK_COUNT.to_u64())
 
     let field_w = 24.0f32
-    let field_d = 18.0f32
+    let field_d = 19.0f32
     let x_min = -field_w * 0.5f32
     let z_min = -11.5f32
     let tile_w = field_w / MEADOW_CHUNK_SIDE.to_f32()
@@ -443,6 +534,7 @@ pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Ve
 
     let g_per_chunk = grass_count / MEADOW_CHUNK_COUNT
     let f_per_chunk = flower_count / MEADOW_CHUNK_COUNT
+    let n_flw = noise.Noise { seed: 313u32 }
 
     for cz in 0..MEADOW_CHUNK_SIDE {
         for cx in 0..MEADOW_CHUNK_SIDE {
@@ -452,52 +544,63 @@ pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Ve
             let start = data.len().to_u32()
             let box_acc = math.Aabb.EMPTY
 
-            // Grass blades inside this tile.
+            // Lush grass blades inside this tile (parted dynamically in GPU shaders around roaming companions).
             for k in 0..g_per_chunk {
                 let gi = chunk_id * 4096u64 + k.to_u64()
                 let px = tx0 + hash01(seed, gi, 10u64) * tile_w
                 let pz = tz0 + hash01(seed, gi, 11u64) * tile_d
-                // Slightly thin grass directly underneath character bodies so silhouettes stay crisp.
-                let d0 = (px + 1.78f32) * (px + 1.78f32) + (pz + 0.15f32) * (pz + 0.15f32)
-                let d1 = px * px + (pz + 0.35f32) * (pz + 0.35f32)
-                let d2 = (px - 1.78f32) * (px - 1.78f32) + (pz + 0.12f32) * (pz + 0.12f32)
-                let clear = d0 < 0.08f32 || d1 < 0.09f32 || d2 < 0.08f32
-                if !clear {
-                    let py = terrain_height(px, pz)
-                    let scale = 0.72f32 + hash01(seed, gi, 12u64) * 0.78f32
-                    let lean_ang = hash01(seed, gi, 13u64) * std.f32.TAU
-                    let lean_mag = 0.15f32 + hash01(seed, gi, 14u64) * 0.45f32
-                    let phase = hash01(seed, gi, 15u64) * std.f32.TAU
-                    data.push(GrassInstance {
-                        pos_scale: f4(px, py, pz, scale),
-                        dir_phase_kind: f4(std.f32.cos(lean_ang) * lean_mag, std.f32.sin(lean_ang) * lean_mag, phase, 0.0f32),
-                    })
-                    box_acc = box_acc.expand(math.Vec3.new(px, py, pz))
-                    box_acc = box_acc.expand(math.Vec3.new(px, py + 0.55f32 * scale, pz))
-                }
+                let py = terrain_height(px, pz)
+                let scale = 0.56f32 + hash01(seed, gi, 12u64) * 0.62f32
+                let lean_ang = hash01(seed, gi, 13u64) * std.f32.TAU
+                let lean_mag = 0.14f32 + hash01(seed, gi, 14u64) * 0.30f32
+                let phase = hash01(seed, gi, 15u64) * std.f32.TAU
+                data.push(GrassInstance {
+                    pos_scale: f4(px, py, pz, scale),
+                    dir_phase_kind: f4(std.f32.cos(lean_ang) * lean_mag, std.f32.sin(lean_ang) * lean_mag, phase, 0.0f32),
+                })
+                box_acc = box_acc.expand(math.Vec3.new(px, py, pz))
+                box_acc = box_acc.expand(math.Vec3.new(px, py + 0.52f32 * scale, pz))
             }
 
-            // Wildflowers clustered organically in this tile.
+            // Organically clustered wildflower drifts biased toward the sunlit foreground bokeh carpet.
             for k in 0..f_per_chunk {
                 let fi = chunk_id * 4096u64 + 2048u64 + k.to_u64()
                 let px = tx0 + hash01(seed, fi, 20u64) * tile_w
                 let pz = tz0 + hash01(seed, fi, 21u64) * tile_d
-                let d0 = (px + 1.78f32) * (px + 1.78f32) + (pz + 0.15f32) * (pz + 0.15f32)
-                let d1 = px * px + (pz + 0.35f32) * (pz + 0.35f32)
-                let d2 = (px - 1.78f32) * (px - 1.78f32) + (pz + 0.12f32) * (pz + 0.12f32)
-                if d0 >= 0.16f32 && d1 >= 0.18f32 && d2 >= 0.16f32 {
-                    let py = terrain_height(px, pz)
-                    let scale = 0.78f32 + hash01(seed, fi, 22u64) * 0.65f32
-                    let lean_ang = hash01(seed, fi, 23u64) * std.f32.TAU
-                    let phase = hash01(seed, fi, 24u64) * std.f32.TAU
-                    let kind = if hash01(seed, fi, 25u64) > 0.78f32 { 2.0f32 } else { 1.0f32 }
-                    data.push(GrassInstance {
-                        pos_scale: f4(px, py, pz, scale),
-                        dir_phase_kind: f4(std.f32.cos(lean_ang) * 0.2f32, std.f32.sin(lean_ang) * 0.2f32, phase, kind),
-                    })
-                    box_acc = box_acc.expand(math.Vec3.new(px, py, pz))
-                    box_acc = box_acc.expand(math.Vec3.new(px, py + 0.42f32 * scale, pz))
+                let fg_bias = if pz > -1.2f32 { 0.18f32 } else { 0.0f32 }
+                let cluster = n_flw.perlin2(px * 0.34f32 + 2.1f32, pz * 0.34f32 - 1.4f32).value + fg_bias
+                if cluster < -0.04f32 {
+                    let px2 = tx0 + hash01(seed, fi, 30u64) * tile_w
+                    let pz2 = tz0 + hash01(seed, fi, 31u64) * tile_d
+                    let fg2 = if pz2 > -1.2f32 { 0.18f32 } else { 0.0f32 }
+                    let cluster2 = n_flw.perlin2(px2 * 0.34f32 + 2.1f32, pz2 * 0.34f32 - 1.4f32).value + fg2
+                    if cluster2 >= cluster {
+                        px = px2
+                        pz = pz2
+                        cluster = cluster2
+                    }
                 }
+                if cluster < -0.04f32 {
+                    let px3 = tx0 + hash01(seed, fi, 32u64) * tile_w
+                    let pz3 = tz0 + hash01(seed, fi, 33u64) * tile_d
+                    let fg3 = if pz3 > -1.2f32 { 0.18f32 } else { 0.0f32 }
+                    let cluster3 = n_flw.perlin2(px3 * 0.34f32 + 2.1f32, pz3 * 0.34f32 - 1.4f32).value + fg3
+                    if cluster3 >= cluster {
+                        px = px3
+                        pz = pz3
+                    }
+                }
+                let py = terrain_height(px, pz)
+                let scale = 0.55f32 + hash01(seed, fi, 22u64) * 0.50f32
+                let lean_ang = hash01(seed, fi, 23u64) * std.f32.TAU
+                let phase = hash01(seed, fi, 24u64) * std.f32.TAU
+                let kind = if hash01(seed, fi, 25u64) > 0.80f32 { 2.0f32 } else { 1.0f32 }
+                data.push(GrassInstance {
+                    pos_scale: f4(px, py, pz, scale),
+                    dir_phase_kind: f4(std.f32.cos(lean_ang) * 0.2f32, std.f32.sin(lean_ang) * 0.2f32, phase, kind),
+                })
+                box_acc = box_acc.expand(math.Vec3.new(px, py, pz))
+                box_acc = box_acc.expand(math.Vec3.new(px, py + 0.40f32 * scale, pz))
             }
 
             let count = data.len().to_u32() - start
@@ -515,7 +618,7 @@ pub fn build_meadow_field(seed: u64, grass_count: u32, flower_count: u32) -> (Ve
 /// Construct a complete default `Scene` ready for immediate zero-alloc stepping and rendering.
 pub fn scene_new(width: u32, height: u32, seed: u64, grass_count: u32, flower_count: u32) -> Scene {
     let (grass_data, grass_chunks) = build_meadow_field(seed, grass_count, flower_count)
-    let scene = Scene {
+    Scene {
         meshes: build_default_mesh_library(),
         camera: camera_rig_default(width, height),
         avatars: default_trio_avatars(),
@@ -524,14 +627,14 @@ pub fn scene_new(width: u32, height: u32, seed: u64, grass_count: u32, flower_co
         viewport_w: if width == 0u32 { 1280u32 } else { width },
         viewport_h: if height == 0u32 { 720u32 } else { height },
         time_sec: 0.0f32,
-        wind_strength: 0.75f32,
+        wind_strength: 1.0f32,
         onboarding_step: 0u32,
         active_speaker: 1u32,
         seed,
         frame_index: 0u32,
         last_step_ns: 0u32,
+        spawn_seq: 0u64,
     }
-    scene
 }
 
 pub fn scene_resize(mut s: Scene, width: u32, height: u32) {
@@ -561,9 +664,9 @@ pub fn scene_set_onboarding_step(mut s: Scene, step: u32) {
     camera_apply_step(mut s.camera, s.onboarding_step)
     let speaker = match s.onboarding_step {
         0u32 => 1u32
-        1u32 => 1u32
+        1u32 => 2u32
         2u32 => 0u32
-        _ => 2u32
+        _ => 3u32
     }
     scene_trigger_talk(mut s, speaker)
 }
@@ -584,7 +687,8 @@ pub fn scene_trigger_talk(mut s: Scene, character_idx: u32) {
     }
 }
 
-/// Strictly zero-allocation per-frame simulation update.
+/// Strictly zero-allocation per-frame simulation update: cloud descent, autonomous hopping/roaming,
+/// soft companion separation, spring squash-and-stretch, and camera damping.
 pub fn scene_step(mut s: Scene, dt_raw: f32) {
     let dt = std.f32.clamp(dt_raw, 0.0f32, 0.05f32)
     s.time_sec = s.time_sec + dt
@@ -595,20 +699,114 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
     let sp_talk = motion.SETTLE.enter
     let eye = camera_eye(s.camera)
     let n = s.avatars.len()
+
     for i in 0..n {
         let _ = motion.advance(mut s.avatars[i].squash, sp, dt, 0.0005f32)
         let _ = motion.advance(mut s.avatars[i].talk_energy, sp_talk, dt, 0.001f32)
         let av = s.avatars[i]
-        let ground_y = terrain_height(av.base_x, av.base_z)
-        let idle_bob = std.f32.sin(s.time_sec * av.bob_freq + av.phase) * 0.055f32
-        let talk_hop = std.f32.abs(std.f32.sin(s.time_sec * 6.5f32 + av.phase)) * 0.14f32 * av.talk_energy.x
-        let talk_squash = 1.0f32 + std.f32.sin(s.time_sec * 13.0f32 + av.phase) * 0.06f32 * av.talk_energy.x
-        s.avatars[i].current_y = ground_y + 0.06f32 + idle_bob + talk_hop
-        s.avatars[i].current_squash = std.f32.clamp(av.squash.x * talk_squash, 0.72f32, 1.32f32)
-        // Gently face toward the camera mixed with conversation gaze toward center.
-        let to_cam_x = eye.x - av.base_x
-        let to_cam_z = eye.z - av.base_z
-        let look_yaw = std.f32.atan2(to_cam_x, to_cam_z)
-        s.avatars[i].current_yaw = av.base_yaw * 0.55f32 + look_yaw * 0.45f32 + std.f32.sin(s.time_sec * 1.1f32 + av.phase) * 0.08f32
+
+        if av.drop_t > 0.0f32 {
+            let prev_drop = av.drop_t
+            let next_drop = std.f32.max(0.0f32, prev_drop - dt * 0.72f32)
+            let u = 1.0f32 - next_drop
+            let ease = u * u * (3.0f32 - 2.0f32 * u)
+            let sway = std.f32.sin(next_drop * 14.0f32 + av.phase) * 0.24f32 * next_drop
+            let nx = av.spawn_from_x + (av.goal_x - av.spawn_from_x) * ease + sway
+            let nz = av.spawn_from_z + (av.goal_z - av.spawn_from_z) * ease
+            let ground_y = terrain_height(nx, nz)
+            let arc_y = (5.2f32 - ground_y) * (next_drop * next_drop) + std.f32.sin(u * std.f32.PI) * 0.65f32
+
+            s.avatars[i].base_x = nx
+            s.avatars[i].base_z = nz
+            s.avatars[i].drop_t = next_drop
+            s.avatars[i].current_y = ground_y + 0.06f32 + arc_y
+            s.avatars[i].current_squash = std.f32.clamp(1.0f32 + next_drop * 0.16f32, 0.72f32, 1.32f32)
+            s.avatars[i].current_yaw = std.f32.sin(next_drop * 8.0f32 + av.phase) * 0.35f32
+
+            if prev_drop > 0.0f32 && next_drop <= 0.0f32 {
+                s.avatars[i].squash.v = -5.2f32
+                motion.retarget(mut s.avatars[i].squash, 1.0f32)
+                motion.retarget(mut s.avatars[i].talk_energy, 1.0f32)
+            }
+        } else {
+            // Soft separation repulsion from nearby grounded companions.
+            let sep_x = 0.0f32
+            let sep_z = 0.0f32
+            for j in 0..n {
+                if j != i && s.avatars[j].drop_t <= 0.0f32 {
+                    let rx = av.base_x - s.avatars[j].base_x
+                    let rz = av.base_z - s.avatars[j].base_z
+                    let d2 = rx * rx + rz * rz
+                    if d2 > 0.0001f32 && d2 < 1.3225f32 {
+                        let d = sqrt_pos(d2)
+                        let push = (1.15f32 - d) * 1.4f32
+                        sep_x = sep_x + (rx / d) * push
+                        sep_z = sep_z + (rz / d) * push
+                    }
+                }
+            }
+
+            let next_timer = av.move_timer - dt
+            let gx = av.goal_x
+            let gz = av.goal_z
+            if next_timer <= 0.0f32 {
+                let rs = s.seed ^ s.frame_index.to_u64()
+                gx = (hash01(rs, i, 91u64) - 0.5f32) * 6.0f32
+                gz = -1.5f32 + hash01(rs, i, 92u64) * 2.75f32
+                next_timer = 2.6f32 + hash01(rs, i, 93u64) * 3.8f32
+            }
+
+            let dx = gx - av.base_x + sep_x * 0.65f32
+            let dz = gz - av.base_z + sep_z * 0.65f32
+            let dist = sqrt_pos(dx * dx + dz * dz)
+
+            let steer = std.f32.min(1.0f32, dt * 4.5f32)
+            let nx = av.base_x
+            let nz = av.base_z
+            let vx = av.vel_x
+            let vz = av.vel_z
+            let hop_y = 0.0f32
+            let hop_sq = 1.0f32
+            let next_hop = av.hop_phase
+            let target_yaw = std.f32.atan2(eye.x - av.base_x, eye.z - av.base_z)
+
+            if dist > 0.16f32 {
+                let inv_d = 1.0f32 / dist
+                let tvx = dx * inv_d * 0.85f32
+                let tvz = dz * inv_d * 0.85f32
+                vx = vx + (tvx - vx) * steer
+                vz = vz + (tvz - vz) * steer
+                nx = std.f32.clamp(nx + vx * dt, -3.4f32, 3.4f32)
+                nz = std.f32.clamp(nz + vz * dt, -1.8f32, 1.45f32)
+                next_hop = next_hop + dt * 7.6f32
+                hop_y = std.f32.abs(std.f32.sin(next_hop)) * 0.14f32
+                hop_sq = 1.0f32 + std.f32.sin(next_hop * 2.0f32) * 0.07f32
+                let move_yaw = std.f32.atan2(vx, vz)
+                target_yaw = move_yaw * 0.45f32 + target_yaw * 0.55f32
+            } else {
+                let damp = std.f32.max(0.0f32, 1.0f32 - dt * 6.0f32)
+                vx = vx * damp
+                vz = vz * damp
+            }
+
+            let ground_y = terrain_height(nx, nz)
+            let idle_bob = std.f32.sin(s.time_sec * av.bob_freq + av.phase) * 0.05f32
+            let talk_hop = std.f32.abs(std.f32.sin(s.time_sec * 6.5f32 + av.phase)) * 0.14f32 * av.talk_energy.x
+            let talk_squash = 1.0f32 + std.f32.sin(s.time_sec * 13.0f32 + av.phase) * 0.06f32 * av.talk_energy.x
+
+            s.avatars[i].base_x = nx
+            s.avatars[i].base_z = nz
+            s.avatars[i].goal_x = gx
+            s.avatars[i].goal_z = gz
+            s.avatars[i].vel_x = vx
+            s.avatars[i].vel_z = vz
+            s.avatars[i].move_timer = next_timer
+            s.avatars[i].hop_phase = next_hop
+            s.avatars[i].current_y = ground_y + 0.06f32 + idle_bob + hop_y + talk_hop
+            s.avatars[i].current_squash = std.f32.clamp(av.squash.x * hop_sq * talk_squash, 0.72f32, 1.32f32)
+            let yaw_blend = std.f32.min(1.0f32, dt * 4.0f32)
+            let goal_yaw = av.base_yaw * 0.25f32 + target_yaw * 0.75f32 + std.f32.sin(s.time_sec * 1.1f32 + av.phase) * 0.06f32
+            s.avatars[i].current_yaw = av.current_yaw + (goal_yaw - av.current_yaw) * yaw_blend
+        }
     }
 }

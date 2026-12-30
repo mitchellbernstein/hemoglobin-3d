@@ -36,18 +36,16 @@ public struct HemoglobinOnboardingView: View {
 
     private let steps: [OnboardingStepCopy] = [
         .init(
-            title: "They talk to each other, too",
-            subtitle: "You ask: \"Beach or mountains this weekend?\"",
+            title: "Welcome to Hemoglobin-3D",
+            subtitle: "Where your AIs live, and talk to each other.",
             cta: "Continue",
             bubbles: [:]
         ),
         .init(
-            title: "Pick a glowing companion",
-            subtitle: "Five procedural shapes, endless palettes, live in Metal 3.",
+            title: "They talk to each other, too",
+            subtitle: "You ask: \"Beach or mountains this weekend?\"",
             cta: "Continue",
-            bubbles: [
-                1: "Every blade sways with live wind!",
-            ]
+            bubbles: [:]
         ),
         .init(
             title: "Zero-allocation frames",
@@ -134,7 +132,7 @@ public struct HemoglobinOnboardingView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Color.white.opacity(0.92))
                 .shadow(color: Color.black.opacity(0.18), radius: 6, y: 1)
-            if current == 0 {
+            if current == 1 {
                 Button {
                     replayConversation()
                 } label: {
@@ -175,10 +173,11 @@ public struct HemoglobinOnboardingView: View {
         ForEach(coordinator.anchors) { anchor in
             if anchor.visible {
                 let bubbleText: String? = {
-                    if currentIdx == 0 {
+                    if currentIdx == 1 {
                         let turn = conversationScript[min(scriptTurn, conversationScript.count - 1)]
                         return turn.speaker == anchor.id ? turn.line : nil
                     }
+                    if currentIdx == 0 { return nil }
                     if let text = stepCopy.bubbles[anchor.id] { return text }
                     return anchor.talkingWeight > 0.35 ? talkingQuip(for: anchor.id) : nil
                 }()
@@ -245,9 +244,9 @@ public struct HemoglobinOnboardingView: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)
-                    densityButton(label: "12k", grass: 12_000, flowers: 1_800)
-                    densityButton(label: "30k", grass: 30_000, flowers: 4_000)
-                    densityButton(label: "60k", grass: 60_000, flowers: 7_500)
+                    densityButton(label: "12k", grass: 12_000, flowers: 2_000)
+                    densityButton(label: "22k", grass: 22_000, flowers: 3_600)
+                    densityButton(label: "45k", grass: 45_000, flowers: 6_500)
                 }
             }
         }
@@ -292,20 +291,27 @@ public struct HemoglobinOnboardingView: View {
 
         return HStack(spacing: 12) {
             Button {
-                let prev = (coordinator.onboardingStep + UInt32(steps.count - 1)) % UInt32(steps.count)
-                withAnimation(reduceMotion ? .none : .spring(response: 0.35, dampingFraction: 0.85)) {
-                    coordinator.setOnboardingStep(prev)
-                }
+                coordinator.spawnFromCloud()
             } label: {
-                Image(systemName: "arrow.left")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Color.black.opacity(0.26), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.75))
+                HStack(spacing: 6) {
+                    Image(systemName: "cloud.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Bring Out a Friend")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("\(coordinator.avatarCount)")
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.white.opacity(0.18), in: Capsule())
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
+                .background(Color.black.opacity(0.24), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.32), lineWidth: 0.75))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Previous step")
+            .accessibilityLabel("Bring out a friend from the cloud")
 
             Spacer()
 
@@ -350,10 +356,11 @@ public struct HemoglobinOnboardingView: View {
             } label: {
                 Text(step.cta)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.08, green: 0.14, blue: 0.10))
-                    .padding(.horizontal, 18)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 20)
                     .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.95), in: Capsule())
+                    .background(Color(red: 0.08, green: 0.53, blue: 0.99), in: Capsule())
+                    .shadow(color: Color(red: 0.08, green: 0.53, blue: 0.99).opacity(0.42), radius: 10, y: 3)
             }
             .buttonStyle(.plain)
         }
@@ -425,7 +432,7 @@ private struct AvatarPickerSheet: View {
     let onSelect: (UInt32, UInt32) -> Void
     let onClose: () -> Void
 
-    private static let archetypeNames = ["Blob", "Sprout", "Droplet", "Star", "Cloud"]
+    private static let archetypeNames = ["Bear", "Sprout", "Droplet", "Bunny", "Puff"]
     private static let paletteRGB: [(Double, Double, Double)] = [
         (0.58, 0.96, 0.14), // Lime
         (0.14, 0.94, 0.46), // Emerald
@@ -578,27 +585,24 @@ private struct AvatarPickerSheet: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(color.gradient)
                 .frame(width: 36, height: 44)
-        case 3: // Star
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(color.gradient)
-                .frame(width: 38, height: 38)
-                .rotationEffect(.degrees(12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(color.opacity(0.75))
-                        .frame(width: 38, height: 38)
-                        .rotationEffect(.degrees(-32))
-                )
+        case 3: // Bunny
+            ZStack(alignment: .top) {
+                Circle().fill(color.gradient).frame(width: 38, height: 38).offset(y: 8)
+                Capsule().fill(color.gradient).frame(width: 10, height: 22).rotationEffect(.degrees(-12)).offset(x: -9, y: -4)
+                Capsule().fill(color.gradient).frame(width: 10, height: 22).rotationEffect(.degrees(12)).offset(x: 9, y: -4)
+            }
         case 4: // Cloud
             ZStack {
                 Circle().fill(color.gradient).frame(width: 30, height: 30).offset(x: -11, y: 4)
                 Circle().fill(color.gradient).frame(width: 30, height: 30).offset(x: 11, y: 4)
                 Circle().fill(color.gradient).frame(width: 34, height: 34).offset(y: -4)
             }
-        default: // Blob
-            Capsule()
-                .fill(color.gradient)
-                .frame(width: 42, height: 38)
+        default: // Bear
+            ZStack(alignment: .top) {
+                Capsule().fill(color.gradient).frame(width: 42, height: 36).offset(y: 6)
+                Circle().fill(color.gradient).frame(width: 14, height: 14).offset(x: -14, y: -1)
+                Circle().fill(color.gradient).frame(width: 14, height: 14).offset(x: 14, y: -1)
+            }
         }
     }
 }
@@ -611,7 +615,8 @@ private final class HemoglobinViewHost: ObservableObject {
     @Published var anchors: [ProjectedAnchor] = []
     @Published var onboardingStep: UInt32 = 0
     @Published var initializationError: String?
-    @Published var activeDensity: Int = 12_000
+    @Published var activeDensity: Int = 22_000
+    @Published var avatarCount: Int = 4
 
     private(set) var renderer: HemoglobinMetalRenderer?
     private var cancellables = Set<AnyCancellable>()
@@ -637,6 +642,9 @@ private final class HemoglobinViewHost: ObservableObject {
         newRenderer.$initializationError
             .sink { [weak self] value in self?.initializationError = value }
             .store(in: &cancellables)
+        newRenderer.$avatarCount
+            .sink { [weak self] value in self?.avatarCount = value }
+            .store(in: &cancellables)
     }
 
     func setOnboardingStep(_ step: UInt32) {
@@ -658,6 +666,10 @@ private final class HemoglobinViewHost: ObservableObject {
     func setDensity(grass: UInt32, flowers: UInt32) {
         activeDensity = Int(grass)
         renderer?.setDensity(grass: grass, flowers: flowers)
+    }
+
+    func spawnFromCloud() {
+        renderer?.spawnFromCloud()
     }
 }
 

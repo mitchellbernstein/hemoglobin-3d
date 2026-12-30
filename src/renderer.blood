@@ -19,6 +19,7 @@ pub struct FrameBuffers {
 
 /// Pre-allocate reusable staging buffers for a given maximum instance budget.
 pub fn frame_buffers_new(max_grass_and_flowers: u32, max_entities: u32) -> FrameBuffers {
+    let cap_av = std.num.max(max_entities, MAX_AVATARS)
     let u_zero = f4(0.0f32, 0.0f32, 0.0f32, 0.0f32)
     let uniforms = FrameUniforms {
         vp_col0: u_zero, vp_col1: u_zero, vp_col2: u_zero, vp_col3: u_zero,
@@ -35,12 +36,12 @@ pub fn frame_buffers_new(max_grass_and_flowers: u32, max_entities: u32) -> Frame
     FrameBuffers {
         uniforms,
         stats: stats_zero(),
-        mesh_instances: Vec.with_capacity<MeshInstance>(max_entities.to_u64() + 4u64),
+        mesh_instances: Vec.with_capacity<MeshInstance>(cap_av.to_u64() + 8u64),
         grass_instances: Vec.with_capacity<GrassInstance>(max_grass_and_flowers.to_u64()),
-        point_lights: Vec.with_capacity<PointLight>(16u64),
+        point_lights: Vec.with_capacity<PointLight>(cap_av.to_u64()),
         draw_commands: Vec.with_capacity<DrawCommand>(64u64),
-        screen_anchors: Vec.with_capacity<ScreenAnchor>(16u64),
-        sort_keys: Vec.with_capacity<u32>(max_entities.to_u64() + 4u64),
+        screen_anchors: Vec.with_capacity<ScreenAnchor>(cap_av.to_u64()),
+        sort_keys: Vec.with_capacity<u32>(cap_av.to_u64() + 8u64),
     }
 }
 

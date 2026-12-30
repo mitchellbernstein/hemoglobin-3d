@@ -210,6 +210,11 @@ public final class HemoglobinEngine {
         hemo_set_avatar(handle, index, archetype, paletteIndex)
     }
 
+    @discardableResult
+    public func spawnFromCloud() -> UInt32 {
+        hemo_spawn_from_cloud(handle)
+    }
+
     /// Recreate the Blood engine instance with new grass & wildflower counts (for live density toggles).
     public func recreate(grassCount: UInt32, flowerCount: UInt32, seed: UInt64 = 0xC213_504E_2026) throws {
         let created = hemo_create_ex(viewportWidth, viewportHeight, seed, grassCount, flowerCount)
@@ -233,6 +238,7 @@ public final class HemoglobinEngine {
     @inline(__always) public var pointLightCount: Int { Int(hemo_point_light_count(handle)) }
     @inline(__always) public var drawCommandCount: Int { Int(hemo_draw_command_count(handle)) }
     @inline(__always) public var anchorCount: Int { Int(hemo_anchor_count(handle)) }
+    @inline(__always) public var avatarCount: Int { Int(hemo_avatar_count(handle)) }
 
     // MARK: - Zero-Copy Buffer Fills (Write Directly Into MTLBuffer.contents())
 

@@ -15,16 +15,16 @@ namespace hemoglobin
 @inline
 pub fn terrain_height(x: f32, z: f32) -> f32 {
     let n = noise.Noise { seed: 42u32 }
-    let gentle_roll = n.perlin2(x * 0.055f32 + 1.3f32, z * 0.055f32 - 0.7f32).value * 1.15f32
-    let detail = n.perlin2(x * 0.14f32 - 2.1f32, z * 0.14f32 + 3.4f32).value * 0.24f32
-    // Gentle valley bowl near the character clearing (z near 0, x near 0), rising slightly behind.
-    let back_rise = if z < -1.0f32 { (-z - 1.0f32) * 0.095f32 } else { -z * 0.035f32 }
+    let gentle_roll = n.perlin2(x * 0.055f32 + 1.3f32, z * 0.055f32 - 0.7f32).value * 0.92f32
+    let detail = n.perlin2(x * 0.14f32 - 2.1f32, z * 0.14f32 + 3.4f32).value * 0.18f32
+    // Gentle sunlit hillside crest around z in [-1.8, 0.8], sloping smoothly down in foreground
+    // so foreground daisies and grass fill the bottom third for creamy DoF bokeh.
+    let crest = 0.56f32 * std.f32.exp(-((z + 0.55f32) * (z + 0.55f32) * 0.075f32 + x * x * 0.014f32))
+    let fg_drop = if z > 0.8f32 { -(z - 0.8f32) * 0.105f32 } else { 0.0f32 }
+    let back_slope = if z < -2.2f32 { -(-z - 2.2f32) * 0.065f32 } else { 0.0f32 }
     let bowl_d = (x * x * 0.025f32 + z * z * 0.03f32)
     let flat_mask = std.f32.clamp(bowl_d, 0.0f32, 1.0f32)
-    let base = (gentle_roll + detail) * (0.28f32 + 0.72f32 * flat_mask) + back_rise
-    // Subtle mound right underneath the trio so they sit proudly in the frame.
-    let mound = 0.28f32 * std.f32.exp(-(x * x * 0.08f32 + (z + 0.4f32) * (z + 0.4f32) * 0.12f32))
-    base + mound
+    (gentle_roll + detail) * (0.28f32 + 0.72f32 * flat_mask) + crest + fg_drop + back_slope
 }
 
 /// Finite-difference surface normal for `terrain_height(x, z)`.
@@ -42,13 +42,13 @@ pub fn terrain_normal(x: f32, z: f32) -> math.Vec3 {
 @inline
 pub fn distant_hill_height(x: f32, layer: u32) -> f32 {
     let fl = layer.to_f32()
-    let phase = fl * 2.1f32 + 0.6f32
-    let h1 = std.f32.sin(x * 0.042f32 + phase) * (2.6f32 + fl * 1.15f32)
-    let h2 = std.f32.sin(x * 0.095f32 - phase * 1.7f32) * (1.25f32 + fl * 0.55f32)
-    let h3 = std.f32.cos(x * 0.021f32 + 0.8f32) * (1.9f32 + fl * 0.8f32)
-    let base = 2.0f32 + fl * 1.9f32
-    // Soft valley dip in the center framing the trio.
-    let valley = 1.0f32 - 0.42f32 * std.f32.exp(-(x * x) * 0.0028f32)
+    let phase = fl * 2.3f32 + 0.4f32
+    let h1 = std.f32.sin(x * 0.036f32 + phase) * (1.8f32 + fl * 0.9f32)
+    let h2 = std.f32.sin(x * 0.082f32 - phase * 1.4f32) * (0.78f32 + fl * 0.4f32)
+    let h3 = std.f32.cos(x * 0.018f32 + 0.7f32) * (1.4f32 + fl * 0.6f32)
+    let base = 1.6f32 + fl * 2.2f32
+    // Soft broad valley dip in the center framing the hero volumetric cumulus cloud.
+    let valley = 1.0f32 - 0.36f32 * std.f32.exp(-(x * x) * 0.0022f32)
     (base + h1 + h2 + h3) * valley
 }
 
@@ -240,20 +240,20 @@ pub fn build_distant_hills(mut lib: MeshLibrary) -> MeshRange {
     }
 }
 
-/// Build a tapered 5-vertex curved grass blade (3 triangles).
+/// Build a sleek tapered 5-vertex curved grass blade (3 triangles).
 pub fn build_grass_blade(mut lib: MeshLibrary) -> MeshRange {
     let first_v = lib.vertices.len().to_u32()
     let first_i = lib.indices.len().to_u32()
     let aabb = math.Aabb.EMPTY
 
     // Base pair (v = 0)
-    push_vert(mut lib, mut aabb, vertex_new(-0.042f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.4f32, 0.916f32, 0.0f32, 0.04f32, 0.14f32, 0.02f32, 0.0f32))
-    push_vert(mut lib, mut aabb, vertex_new(0.042f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.4f32, 0.916f32, 0.0f32, 0.04f32, 0.14f32, 0.02f32, 0.0f32))
+    push_vert(mut lib, mut aabb, vertex_new(-0.028f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.42f32, 0.907f32, 0.0f32, 0.04f32, 0.14f32, 0.02f32, 0.0f32))
+    push_vert(mut lib, mut aabb, vertex_new(0.028f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.42f32, 0.907f32, 0.0f32, 0.04f32, 0.14f32, 0.02f32, 0.0f32))
     // Mid pair (v = 0.52) with slight forward curve
-    push_vert(mut lib, mut aabb, vertex_new(-0.026f32, 0.24f32, 0.03f32, 0.0f32, 0.0f32, 0.55f32, 0.835f32, 0.52f32, 0.11f32, 0.30f32, 0.04f32, 0.0f32))
-    push_vert(mut lib, mut aabb, vertex_new(0.026f32, 0.24f32, 0.03f32, 1.0f32, 0.0f32, 0.55f32, 0.835f32, 0.52f32, 0.11f32, 0.30f32, 0.04f32, 0.0f32))
+    push_vert(mut lib, mut aabb, vertex_new(-0.017f32, 0.19f32, 0.025f32, 0.0f32, 0.0f32, 0.56f32, 0.828f32, 0.52f32, 0.11f32, 0.30f32, 0.04f32, 0.0f32))
+    push_vert(mut lib, mut aabb, vertex_new(0.017f32, 0.19f32, 0.025f32, 1.0f32, 0.0f32, 0.56f32, 0.828f32, 0.52f32, 0.11f32, 0.30f32, 0.04f32, 0.0f32))
     // Tip vertex (v = 1.0)
-    push_vert(mut lib, mut aabb, vertex_new(0.0f32, 0.46f32, 0.085f32, 0.5f32, 0.0f32, 0.72f32, 0.694f32, 1.0f32, 0.24f32, 0.48f32, 0.08f32, 0.0f32))
+    push_vert(mut lib, mut aabb, vertex_new(0.0f32, 0.36f32, 0.072f32, 0.5f32, 0.0f32, 0.72f32, 0.694f32, 1.0f32, 0.24f32, 0.48f32, 0.08f32, 0.0f32))
 
     push_tri(mut lib, first_v, first_v + 1u32, first_v + 2u32)
     push_tri(mut lib, first_v + 1u32, first_v + 3u32, first_v + 2u32)
@@ -374,6 +374,10 @@ pub fn build_blob_character(mut lib: MeshLibrary) -> MeshRange {
     }
     append_uv_grid_indices(mut lib, first_v, stacks, slices)
 
+    // Two cute rounded bear/cat ears on top.
+    append_sphere_part(mut lib, mut aabb, -0.28f32, 0.77f32, 0.0f32, 0.145f32, 0.135f32, 0.11f32, 0.96f32, 0.96f32, 0.96f32, 0.0f32, 7u32, 10u32)
+    append_sphere_part(mut lib, mut aabb, 0.28f32, 0.77f32, 0.0f32, 0.145f32, 0.135f32, 0.11f32, 0.96f32, 0.96f32, 0.96f32, 0.0f32, 7u32, 10u32)
+
     // Expressive glossy eyes facing +Z.
     append_character_eyes(mut lib, mut aabb, 0.45f32, 0.44f32, 0.145f32, 0.052f32, 0.088f32)
 
@@ -434,7 +438,7 @@ pub fn build_sprout_character(mut lib: MeshLibrary) -> MeshRange {
     }
 }
 
-/// Build the luminous teardrop water Droplet avatar (right sapphire-blue character).
+/// Build the luminous teardrop water Droplet avatar with a softly swept peak.
 pub fn build_droplet_character(mut lib: MeshLibrary) -> MeshRange {
     let first_v = lib.vertices.len().to_u32()
     let first_i = lib.indices.len().to_u32()
@@ -449,17 +453,17 @@ pub fn build_droplet_character(mut lib: MeshLibrary) -> MeshRange {
         let sp = std.f32.max(std.f32.sin(phi), 0.0f32)
         let cp = std.f32.cos(phi)
         let y_norm = std.f32.clamp((1.0f32 - cp) * 0.5f32, 0.0f32, 1.0f32)
-        // Classic droplet: wide soft base, graceful tapered peak curving very slightly.
+        // Classic droplet: wide soft base, graceful curved peak leaning playfully sideways.
         let taper = std.f32.max((1.0f32 - y_norm) * 0.78f32 + 0.22f32, 0.0f32)
         let r = 0.52f32 * sp * std.f32.pow(taper, 0.72f32)
-        let lean_x = y_norm * y_norm * 0.08f32
+        let lean_x = y_norm * y_norm * 0.16f32
         for i in 0..(slices + 1u32) {
             let u = i.to_f32() / slices.to_f32()
             let theta = u * std.f32.TAU
             let ct = std.f32.cos(theta)
             let st = std.f32.sin(theta)
             let px = lean_x + r * ct
-            let py = 0.04f32 + y_norm * 1.02f32
+            let py = 0.04f32 + y_norm * 1.05f32
             let pz = r * 0.92f32 * st
             let n = math.Vec3.new(sp * ct, -cp * 0.75f32 + 0.35f32 * y_norm, sp * st).normalize_or_zero()
             let shade = 0.86f32 + 0.14f32 * y_norm
@@ -479,38 +483,69 @@ pub fn build_droplet_character(mut lib: MeshLibrary) -> MeshRange {
     }
 }
 
-/// Build a chubby 5-pointed rounded Star avatar (for the randomized avatar gallery).
+/// Build the plump Bunny spirit avatar with tall rounded ears (slot `MESH_AVATAR_STAR` / archetype 3).
 pub fn build_star_character(mut lib: MeshLibrary) -> MeshRange {
     let first_v = lib.vertices.len().to_u32()
     let first_i = lib.indices.len().to_u32()
     let aabb = math.Aabb.EMPTY
     let stacks: u32 = 16u32
-    let slices: u32 = 28u32
+    let slices: u32 = 24u32
 
     for j in 0..(stacks + 1u32) {
         let v = j.to_f32() / stacks.to_f32()
         let phi = v * std.f32.PI
-        let sp = std.f32.sin(phi)
+        let sp = std.f32.max(std.f32.sin(phi), 0.0f32)
         let cp = std.f32.cos(phi)
+        let y_norm = std.f32.clamp((1.0f32 - cp) * 0.5f32, 0.0f32, 1.0f32)
+        let plump = 1.08f32 - 0.14f32 * y_norm
         for i in 0..(slices + 1u32) {
             let u = i.to_f32() / slices.to_f32()
             let theta = u * std.f32.TAU
-            // Modulate radius in XY plane to sculpt 5 soft rounded star points.
-            let ang_xy = std.f32.atan2(cp, sp * std.f32.cos(theta))
-            let lobe = 0.78f32 + 0.28f32 * std.f32.cos(ang_xy * 5.0f32 - std.f32.HALF_PI)
-            let sx = sp * std.f32.cos(theta)
-            let sy = cp
-            let sz = sp * std.f32.sin(theta)
-            let px = sx * 0.50f32 * lobe
-            let py = 0.50f32 + sy * 0.50f32 * lobe
-            let pz = sz * 0.30f32
-            let n = math.Vec3.new(sx, sy, sz * 1.4f32).normalize_or_zero()
-            push_vert(mut lib, mut aabb, vertex_new(px, py, pz, u, n.x, n.y, n.z, v, 0.96f32, 0.96f32, 0.96f32, 0.0f32))
+            let ct = std.f32.cos(theta)
+            let st = std.f32.sin(theta)
+            let px = sp * ct * 0.50f32 * plump
+            let py = 0.04f32 + y_norm * 0.78f32
+            let pz = sp * st * 0.44f32 * plump
+            let n = math.Vec3.new(sp * ct, -cp * 0.85f32 + 0.10f32, sp * st).normalize_or_zero()
+            let shade = 0.87f32 + 0.13f32 * y_norm
+            push_vert(mut lib, mut aabb, vertex_new(px, py, pz, u, n.x, n.y, n.z, v, shade, shade, shade, 0.0f32))
         }
     }
     append_uv_grid_indices(mut lib, first_v, stacks, slices)
 
-    append_character_eyes(mut lib, mut aabb, 0.48f32, 0.31f32, 0.12f32, 0.046f32, 0.078f32)
+    // Tall rounded bunny ears angled slightly outward.
+    let ear_stacks: u32 = 8u32
+    let ear_slices: u32 = 12u32
+    for side in 0..2u32 {
+        let sx = if side == 0u32 { -1.0f32 } else { 1.0f32 }
+        let tilt = sx * 0.20f32
+        let ctilt = std.f32.cos(tilt)
+        let stilt = std.f32.sin(tilt)
+        let base_e = lib.vertices.len().to_u32()
+        for j in 0..(ear_stacks + 1u32) {
+            let v = j.to_f32() / ear_stacks.to_f32()
+            let phi = v * std.f32.PI
+            let sp = std.f32.max(std.f32.sin(phi), 0.0f32)
+            let cp = std.f32.cos(phi)
+            for i in 0..(ear_slices + 1u32) {
+                let u = i.to_f32() / ear_slices.to_f32()
+                let theta = u * std.f32.TAU
+                let lx = sp * std.f32.cos(theta) * 0.095f32
+                let ly = cp * 0.29f32
+                let lz = sp * std.f32.sin(theta) * 0.082f32
+                let rx = lx * ctilt - ly * stilt
+                let ry = lx * stilt + ly * ctilt
+                let px = sx * 0.17f32 + rx
+                let py = 0.94f32 + ry
+                let pz = -0.01f32 + lz
+                let n = math.Vec3.new(sp * std.f32.cos(theta) * ctilt - cp * stilt, sp * std.f32.cos(theta) * stilt + cp * ctilt, sp * std.f32.sin(theta)).normalize_or_zero()
+                push_vert(mut lib, mut aabb, vertex_new(px, py, pz, u, n.x, n.y, n.z, v, 0.98f32, 0.98f32, 0.98f32, 0.0f32))
+            }
+        }
+        append_uv_grid_indices(mut lib, base_e, ear_stacks, ear_slices)
+    }
+
+    append_character_eyes(mut lib, mut aabb, 0.43f32, 0.455f32, 0.135f32, 0.048f32, 0.088f32)
 
     MeshRange {
         first_vertex: first_v,
@@ -521,19 +556,21 @@ pub fn build_star_character(mut lib: MeshLibrary) -> MeshRange {
     }
 }
 
-/// Build a puffy multi-lobed Cloud spirit avatar (for the randomized avatar gallery).
+/// Build a fluffy multi-lobed Puff spirit avatar with soft ears and bright white chest puff.
 pub fn build_cloud_character(mut lib: MeshLibrary) -> MeshRange {
     let first_v = lib.vertices.len().to_u32()
     let first_i = lib.indices.len().to_u32()
     let aabb = math.Aabb.EMPTY
 
-    append_sphere_part(mut lib, mut aabb, 0.0f32, 0.44f32, 0.0f32, 0.40f32, 0.34f32, 0.33f32, 0.98f32, 0.98f32, 0.98f32, 0.0f32, 10u32, 14u32)
-    append_sphere_part(mut lib, mut aabb, -0.32f32, 0.36f32, 0.0f32, 0.28f32, 0.26f32, 0.28f32, 0.95f32, 0.95f32, 0.97f32, 0.0f32, 8u32, 12u32)
-    append_sphere_part(mut lib, mut aabb, 0.32f32, 0.36f32, 0.0f32, 0.28f32, 0.26f32, 0.28f32, 0.95f32, 0.95f32, 0.97f32, 0.0f32, 8u32, 12u32)
-    append_sphere_part(mut lib, mut aabb, -0.14f32, 0.62f32, -0.02f32, 0.24f32, 0.22f32, 0.24f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 8u32, 12u32)
-    append_sphere_part(mut lib, mut aabb, 0.16f32, 0.59f32, -0.02f32, 0.22f32, 0.21f32, 0.22f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 8u32, 12u32)
+    append_sphere_part(mut lib, mut aabb, 0.0f32, 0.44f32, 0.0f32, 0.43f32, 0.37f32, 0.36f32, 0.98f32, 0.98f32, 0.98f32, 0.0f32, 10u32, 14u32)
+    append_sphere_part(mut lib, mut aabb, -0.32f32, 0.37f32, 0.0f32, 0.27f32, 0.26f32, 0.27f32, 0.95f32, 0.95f32, 0.97f32, 0.0f32, 8u32, 12u32)
+    append_sphere_part(mut lib, mut aabb, 0.32f32, 0.37f32, 0.0f32, 0.27f32, 0.26f32, 0.27f32, 0.95f32, 0.95f32, 0.97f32, 0.0f32, 8u32, 12u32)
+    append_sphere_part(mut lib, mut aabb, -0.24f32, 0.72f32, -0.02f32, 0.16f32, 0.18f32, 0.15f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 8u32, 12u32)
+    append_sphere_part(mut lib, mut aabb, 0.24f32, 0.72f32, -0.02f32, 0.16f32, 0.18f32, 0.15f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 8u32, 12u32)
+    // Bright white fluffy chest puff (accent channel mat_id = 3.0).
+    append_sphere_part(mut lib, mut aabb, 0.0f32, 0.44f32, 0.26f32, 0.28f32, 0.22f32, 0.16f32, 1.0f32, 1.0f32, 1.0f32, 3.0f32, 8u32, 12u32)
 
-    append_character_eyes(mut lib, mut aabb, 0.41f32, 0.34f32, 0.125f32, 0.047f32, 0.079f32)
+    append_character_eyes(mut lib, mut aabb, 0.43f32, 0.40f32, 0.125f32, 0.044f32, 0.078f32)
 
     MeshRange {
         first_vertex: first_v,

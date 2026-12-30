@@ -262,16 +262,30 @@ int main(void) {
     hemo_destroy(handle);
     check_no_trap("hemo_destroy");
 
-    /* Verify explicit density creation + avatar setter with zero traps and zero NaNs. */
+    /* Verify explicit density creation + avatar setter + cloud spawning with zero traps and zero NaNs. */
     uint64_t handle2 = hemo_create_ex(1280u, 720u, 7ull, 2000u, 300u);
     check_no_trap("hemo_create_ex");
     if (handle2 == 0ull) {
         fail_msg("hemo_create_ex returned null handle");
     }
+    uint32_t av_before = hemo_avatar_count(handle2);
+    check_no_trap("hemo_avatar_count(before)");
+    if (av_before != 4u) {
+        fprintf(stderr, "smoke_host FAIL: expected 4 starting avatars, got %u\n", av_before);
+        exit(1);
+    }
+    uint32_t av_after = hemo_spawn_from_cloud(handle2);
+    check_no_trap("hemo_spawn_from_cloud");
+    if (av_after != 5u || hemo_avatar_count(handle2) != 5u) {
+        fprintf(stderr, "smoke_host FAIL: expected 5 avatars after spawn, got %u\n", av_after);
+        exit(1);
+    }
     hemo_set_avatar(handle2, 1u, 3u, 4u);
     check_no_trap("hemo_set_avatar(handle2)");
-    hemo_step(handle2, dt);
-    check_no_trap("hemo_step(handle2)");
+    for (uint32_t f = 0; f < 40u; f++) {
+        hemo_step(handle2, dt);
+        check_no_trap("hemo_step(handle2)");
+    }
     uint32_t ex_grass_count = hemo_grass_instance_count(handle2);
     check_no_trap("hemo_grass_instance_count(handle2)");
     if (ex_grass_count == 0u || ex_grass_count > 2300u) {

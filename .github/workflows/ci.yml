@@ -95,6 +95,8 @@ jobs:
               "hemo_trigger_talk",
               "hemo_randomize_avatars",
               "hemo_set_avatar",
+              "hemo_spawn_from_cloud",
+              "hemo_avatar_count",
               "hemo_vertex_count",
               "hemo_copy_vertices",
               "hemo_index_count",
