@@ -420,18 +420,11 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
     }
 
     const device = await adapter.requestDevice();
-    const context = canvas.getContext('webgpu');
-    if (!context) {
-        device.destroy();
+    if (!device) {
         return null;
     }
 
     const swapFormat = navigator.gpu.getPreferredCanvasFormat();
-    context.configure({
-        device,
-        format: swapFormat,
-        alphaMode: 'opaque',
-    });
 
     const shaderResp = await fetch(shaderUrl);
     if (!shaderResp.ok) {
@@ -453,6 +446,8 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
 
     const hdrFormat = 'rgba16float';
     const depthFormat = 'depth24plus';
+
+    device.pushErrorScope('validation');
 
     // Explicit bind group layouts (distinct binding numbers 0..7 in @group(0))
     const sceneBGL = device.createBindGroupLayout({
@@ -556,6 +551,23 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
         vertex: { module: shaderModule, entryPoint: 'tonemap_vs' },
         fragment: { module: shaderModule, entryPoint: 'tonemap_fs', targets: [{ format: swapFormat }] },
         primitive: { topology: 'triangle-list' },
+    });
+
+    const pipeErr = await device.popErrorScope();
+    if (pipeErr) {
+        device.destroy();
+        throw new Error(`WebGPU pipeline validation error: ${pipeErr.message}`);
+    }
+
+    const context = canvas.getContext('webgpu');
+    if (!context) {
+        device.destroy();
+        return null;
+    }
+    context.configure({
+        device,
+        format: swapFormat,
+        alphaMode: 'opaque',
     });
 
     // Static unified geometry buffers
@@ -1193,7 +1205,10 @@ vec3 linearToSrgb(vec3 c) {
 `;
 
 function createWebGL2Renderer(canvas, geometry) {
-    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, powerPreference: 'high-performance' });
+    let gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, powerPreference: 'high-performance' });
+    if (!gl) {
+        gl = canvas.getContext('webgl2');
+    }
     if (!gl) {
         return null;
     }
@@ -2423,10 +2438,12 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
     const geometry = wasm.readGeometry();
 
     // Try WebGPU first, then fall back cleanly to WebGL2.
+    let webgpuErr = '';
     try {
         renderer = await createWebGPURenderer(canvas, geometry, shaderUrl);
     } catch (err) {
-        console.warn('WebGPU initialization failed, falling back to WebGL2:', err.message);
+        webgpuErr = err?.message || String(err);
+        console.warn('WebGPU initialization failed, falling back to WebGL2:', webgpuErr);
         renderer = null;
     }
 
@@ -2442,7 +2459,9 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
     }
 
     if (!renderer) {
-        const msg = 'Neither WebGPU nor WebGL2 is available in this browser.';
+        const msg = webgpuErr
+            ? `Neither WebGPU nor WebGL2 is available in this browser (WebGPU: ${webgpuErr}).`
+            : 'Neither WebGPU nor WebGL2 is available in this browser.';
         onError(msg);
         wasm.destroy();
         throw new Error(msg);

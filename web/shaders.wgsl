@@ -1198,16 +1198,16 @@ fn tonemap_fs(frag: FullOut) -> @location(0) vec4<f32> {
         let texel = 1.0 / max(dims, vec2<f32>(1.0));
         let rad = coc * 2.2;
         var disc_acc = scene_col;
-        disc_acc += max(textureSample(post_src, post_samp, frag.uv + vec2<f32>(1.0, 0.0) * texel * rad).rgb, vec3<f32>(0.0));
-        disc_acc += max(textureSample(post_src, post_samp, frag.uv + vec2<f32>(-1.0, 0.0) * texel * rad).rgb, vec3<f32>(0.0));
-        disc_acc += max(textureSample(post_src, post_samp, frag.uv + vec2<f32>(0.0, 1.0) * texel * rad).rgb, vec3<f32>(0.0));
-        disc_acc += max(textureSample(post_src, post_samp, frag.uv + vec2<f32>(0.0, -1.0) * texel * rad).rgb, vec3<f32>(0.0));
-        disc_acc += max(textureSample(post_src, post_samp, frag.uv + vec2<f32>(0.7, 0.7) * texel * rad).rgb, vec3<f32>(0.0));
-        disc_acc += max(textureSample(post_src, post_samp, frag.uv + vec2<f32>(-0.7, 0.7) * texel * rad).rgb, vec3<f32>(0.0));
-        disc_acc += max(textureSample(post_src, post_samp, frag.uv + vec2<f32>(0.7, -0.7) * texel * rad).rgb, vec3<f32>(0.0));
-        disc_acc += max(textureSample(post_src, post_samp, frag.uv + vec2<f32>(-0.7, -0.7) * texel * rad).rgb, vec3<f32>(0.0));
+        disc_acc += max(textureSampleLevel(post_src, post_samp, frag.uv + vec2<f32>(1.0, 0.0) * texel * rad, 0.0).rgb, vec3<f32>(0.0));
+        disc_acc += max(textureSampleLevel(post_src, post_samp, frag.uv + vec2<f32>(-1.0, 0.0) * texel * rad, 0.0).rgb, vec3<f32>(0.0));
+        disc_acc += max(textureSampleLevel(post_src, post_samp, frag.uv + vec2<f32>(0.0, 1.0) * texel * rad, 0.0).rgb, vec3<f32>(0.0));
+        disc_acc += max(textureSampleLevel(post_src, post_samp, frag.uv + vec2<f32>(0.0, -1.0) * texel * rad, 0.0).rgb, vec3<f32>(0.0));
+        disc_acc += max(textureSampleLevel(post_src, post_samp, frag.uv + vec2<f32>(0.7, 0.7) * texel * rad, 0.0).rgb, vec3<f32>(0.0));
+        disc_acc += max(textureSampleLevel(post_src, post_samp, frag.uv + vec2<f32>(-0.7, 0.7) * texel * rad, 0.0).rgb, vec3<f32>(0.0));
+        disc_acc += max(textureSampleLevel(post_src, post_samp, frag.uv + vec2<f32>(0.7, -0.7) * texel * rad, 0.0).rgb, vec3<f32>(0.0));
+        disc_acc += max(textureSampleLevel(post_src, post_samp, frag.uv + vec2<f32>(-0.7, -0.7) * texel * rad, 0.0).rgb, vec3<f32>(0.0));
         disc_acc *= (1.0 / 9.0);
-        let wide_blur = max(textureSample(tm_dof, post_samp, frag.uv).rgb, vec3<f32>(0.0));
+        let wide_blur = max(textureSampleLevel(tm_dof, post_samp, frag.uv, 0.0).rgb, vec3<f32>(0.0));
         let bokeh_col = mix(disc_acc, wide_blur, smoothstep(0.12, 0.72, coc));
         scene_col = mix(scene_col, bokeh_col, clamp(coc * 1.15, 0.0, 1.0));
     }
