@@ -3,6 +3,7 @@ import Metal
 import MetalKit
 import QuartzCore
 import Combine
+import simd
 
 /// Triple-buffered Metal 3.x renderer driving Hemoglobin-3D (`HemoglobinEngine`) with zero
 /// per-frame Swift heap allocations on the hot render path.
@@ -73,6 +74,8 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     private var dofTextureA: MTLTexture?
     private var dofTextureB: MTLTexture?
     private var bendTexture: MTLTexture?
+    private var cloudCellsTexture: MTLTexture?
+    private var cloudBakeTexture: MTLTexture?
 
     // MARK: - Pre-Allocated CPU Scratch Buffers (Zero Per-Frame Heap Allocations)
 
@@ -180,7 +183,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         }
 
         let skyDepthDesc = MTLDepthStencilDescriptor()
-        skyDepthDesc.depthCompareFunction = .always
+        skyDepthDesc.depthCompareFunction = .lessEqual
         skyDepthDesc.isDepthWriteEnabled = false
         guard let sds = device.makeDepthStencilState(descriptor: skyDepthDesc) else { return nil }
         skyDepthState = sds
@@ -234,6 +237,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
                 withBytes: bendScratch,
                 bytesPerRow: 64 * 4
             )
+            buildAndUploadCloudVolumes()
         }
 
         mtkView.delegate = self
@@ -674,7 +678,8 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     ) {
         let passDesc = MTLRenderPassDescriptor()
         passDesc.colorAttachments[0].texture = hdrColor
-        passDesc.colorAttachments[0].loadAction = .dontCare // Sky fullscreen triangle overwrites every pixel.
+        passDesc.colorAttachments[0].loadAction = .clear
+        passDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0.14, green: 0.28, blue: 0.56, alpha: 1.0)
         passDesc.colorAttachments[0].storeAction = .store
 
         passDesc.colorAttachments[1].texture = hdrEmissive
@@ -702,7 +707,14 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         if let bendTexture {
             encoder.setVertexTexture(bendTexture, index: 0)
         }
+        if let cloudCellsTexture {
+            encoder.setFragmentTexture(cloudCellsTexture, index: 0)
+        }
+        if let cloudBakeTexture {
+            encoder.setFragmentTexture(cloudBakeTexture, index: 1)
+        }
 
+        var hasSky = false
         for i in 0..<commandCount {
             let base = i * Self.drawCommandStrideU32
             let pipelineRaw = drawCommandScratch[base + 1]
@@ -718,9 +730,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
             switch kind {
             case .sky:
-                encoder.setRenderPipelineState(skyPipeline)
-                encoder.setDepthStencilState(skyDepthState)
-                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3, instanceCount: 1)
+                hasSky = true
 
             case .distantHills:
                 encoder.setRenderPipelineState(hillsPipeline)
@@ -790,7 +800,417 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             }
         }
 
+        if hasSky {
+            encoder.setRenderPipelineState(skyPipeline)
+            encoder.setDepthStencilState(skyDepthState)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3, instanceCount: 1)
+        }
+
         encoder.endEncoding()
+    }
+
+    // MARK: - 3D Perlin-Worley & Baked Light-Cache Cloud Volumes
+
+    private func buildAndUploadCloudVolumes() {
+        let cellN = 48
+        let bakeW = 96
+        let bakeH = 48
+        let bakeD = 64
+        let origin = SIMD3<Float>(0.0, 8.8, -56.0)
+        let span = SIMD3<Float>(108.0, 20.0, 40.0)
+        let sunDir = simd_normalize(SIMD3<Float>(0.54, 0.29, -0.79))
+
+        var seed: UInt32 = 773134
+        func rand() -> Float {
+            seed = seed &* 1664525 &+ 1013904223
+            return Float(seed) / 4294967296.0
+        }
+        func lerp(_ a: Float, _ b: Float, _ t: Float) -> Float {
+            a + (b - a) * t
+        }
+        func smooth(_ t: Float) -> Float {
+            t * t * (3.0 - 2.0 * t)
+        }
+        func smoothstep(_ e0: Float, _ e1: Float, _ x: Float) -> Float {
+            let t = max(0.0, min(1.0, (x - e0) / (e1 - e0)))
+            return t * t * (3.0 - 2.0 * t)
+        }
+        func smax(_ a: Float, _ b: Float, _ k: Float) -> Float {
+            let h = max(k - abs(a - b), 0.0) / k
+            return max(a, b) + h * h * k * 0.25
+        }
+        func toU8(_ v: Float) -> UInt8 {
+            let clamped = max(0.0, min(1.0, v))
+            return UInt8(Int((clamped * 255.0).rounded()))
+        }
+
+        func makeValueLattice(_ n: Int) -> (Float, Float, Float) -> Float {
+            var a = [Float](repeating: 0.0, count: n * n * n)
+            for i in 0..<a.count { a[i] = rand() }
+            let mask = n - 1
+            let n2 = n * n
+            return { x, y, z in
+                let sx = x * Float(n)
+                let sy = y * Float(n)
+                let sz = z * Float(n)
+                let ix = Int(floor(sx))
+                let iy = Int(floor(sy))
+                let iz = Int(floor(sz))
+                let u = smooth(sx - Float(ix))
+                let v = smooth(sy - Float(iy))
+                let w = smooth(sz - Float(iz))
+                let x0 = ix & mask
+                let x1 = (ix + 1) & mask
+                let y0 = (iy & mask) * n
+                let y1 = ((iy + 1) & mask) * n
+                let z0 = (iz & mask) * n2
+                let z1 = ((iz + 1) & mask) * n2
+                let c000 = a[x0 + y0 + z0], c100 = a[x1 + y0 + z0]
+                let c010 = a[x0 + y1 + z0], c110 = a[x1 + y1 + z0]
+                let c001 = a[x0 + y0 + z1], c101 = a[x1 + y0 + z1]
+                let c011 = a[x0 + y1 + z1], c111 = a[x1 + y1 + z1]
+                let ab0 = lerp(c000, c100, u), cd0 = lerp(c010, c110, u)
+                let ab1 = lerp(c001, c101, u), cd1 = lerp(c011, c111, u)
+                return lerp(lerp(ab0, cd0, v), lerp(ab1, cd1, v), w)
+            }
+        }
+
+        func makeWorleyLattice(_ n: Int) -> (Float, Float, Float) -> Float {
+            var a = [Float](repeating: 0.0, count: n * n * n * 3)
+            for i in 0..<a.count { a[i] = rand() }
+            let mask = n - 1
+            let n2 = n * n
+            return { x, y, z in
+                let sx = x * Float(n)
+                let sy = y * Float(n)
+                let sz = z * Float(n)
+                let ix = Int(floor(sx))
+                let iy = Int(floor(sy))
+                let iz = Int(floor(sz))
+                var minD2: Float = 9.0
+                for dz in -1...1 {
+                    let cz = ((iz + dz) & mask) * n2
+                    let pz = Float(iz + dz) - sz
+                    for dy in -1...1 {
+                        let cy = ((iy + dy) & mask) * n
+                        let py = Float(iy + dy) - sy
+                        for dx in -1...1 {
+                            let cx = (ix + dx) & mask
+                            let q = (cx + cy + cz) * 3
+                            let rx = Float(ix + dx) + a[q] - sx
+                            let ry = py + a[q + 1]
+                            let rz = pz + a[q + 2]
+                            let d2 = rx * rx + ry * ry + rz * rz
+                            if d2 < minD2 { minD2 = d2 }
+                        }
+                    }
+                }
+                return max(0.0, 1.0 - sqrt(minD2))
+            }
+        }
+
+        let f4 = makeValueLattice(4), f8 = makeValueLattice(8), f16 = makeValueLattice(16), f32 = makeValueLattice(32)
+        let w4 = makeWorleyLattice(4), w8 = makeWorleyLattice(8), w16 = makeWorleyLattice(16)
+
+        let cellTotal = cellN * cellN * cellN
+        var cellsData = [UInt8](repeating: 0, count: cellTotal * 4)
+        var cellsF = [Float](repeating: 0.0, count: cellTotal * 4)
+        var idx = 0
+        for z in 0..<cellN {
+            let nz = (Float(z) + 0.5) / Float(cellN)
+            for y in 0..<cellN {
+                let ny = (Float(y) + 0.5) / Float(cellN)
+                for x in 0..<cellN {
+                    let nx = (Float(x) + 0.5) / Float(cellN)
+                    let r = 0.55 * f4(nx, ny, nz) + 0.25 * f8(nx, ny, nz) + 0.13 * f16(nx, ny, nz) + 0.07 * f32(nx, ny, nz)
+                    let g = w4(nx, ny, nz)
+                    let b = w8(nx, ny, nz)
+                    let a = w16(nx, ny, nz)
+                    cellsF[idx] = r; cellsData[idx] = toU8(r); idx += 1
+                    cellsF[idx] = g; cellsData[idx] = toU8(g); idx += 1
+                    cellsF[idx] = b; cellsData[idx] = toU8(b); idx += 1
+                    cellsF[idx] = a; cellsData[idx] = toU8(a); idx += 1
+                }
+            }
+        }
+
+        func wrapN(_ i: Int) -> Int {
+            let m = i % cellN
+            return m < 0 ? m + cellN : m
+        }
+        func sampleCells(_ x: Float, _ y: Float, _ z: Float) -> SIMD4<Float> {
+            let sx = x * Float(cellN) - 0.5
+            let sy = y * Float(cellN) - 0.5
+            let sz = z * Float(cellN) - 0.5
+            let ix = Int(floor(sx)), iy = Int(floor(sy)), iz = Int(floor(sz))
+            let fx = sx - Float(ix), fy = sy - Float(iy), fz = sz - Float(iz)
+            let x0 = wrapN(ix), x1 = wrapN(ix + 1)
+            let y0 = wrapN(iy) * cellN, y1 = wrapN(iy + 1) * cellN
+            let z0 = wrapN(iz) * cellN * cellN, z1 = wrapN(iz + 1) * cellN * cellN
+            let i000 = (x0 + y0 + z0) * 4, i100 = (x1 + y0 + z0) * 4
+            let i010 = (x0 + y1 + z0) * 4, i110 = (x1 + y1 + z0) * 4
+            let i001 = (x0 + y0 + z1) * 4, i101 = (x1 + y0 + z1) * 4
+            let i011 = (x0 + y1 + z1) * 4, i111 = (x1 + y1 + z1) * 4
+            var out = SIMD4<Float>(repeating: 0.0)
+            for c in 0..<4 {
+                let c00 = cellsF[i000 + c] + (cellsF[i100 + c] - cellsF[i000 + c]) * fx
+                let c10 = cellsF[i010 + c] + (cellsF[i110 + c] - cellsF[i010 + c]) * fx
+                let c01 = cellsF[i001 + c] + (cellsF[i101 + c] - cellsF[i001 + c]) * fx
+                let c11 = cellsF[i011 + c] + (cellsF[i111 + c] - cellsF[i011 + c]) * fx
+                let c0 = c00 + (c10 - c00) * fy
+                let c1 = c01 + (c11 - c01) * fy
+                out[c] = c0 + (c1 - c0) * fz
+            }
+            return out
+        }
+
+        let lobes: [(Float, Float, Float, Float, Float, Float)] = [
+            (  0.0,  6.2, -55.0,  9.8, 5.4, 8.2),
+            (  4.2,  9.4, -56.2,  6.4, 4.8, 6.2),
+            ( -6.8,  7.6, -55.6,  7.0, 4.6, 6.4),
+            ( 11.4,  6.6, -54.5,  8.2, 4.8, 7.0),
+            (-14.8,  5.6, -53.8,  7.8, 4.2, 6.2),
+            ( 20.6,  5.0, -53.5,  7.2, 3.8, 6.0),
+            ( -3.4,  9.6, -54.8,  5.0, 3.6, 5.0),
+            (  9.6,  9.2, -55.8,  4.8, 3.4, 4.8),
+            (-36.5,  6.8, -58.0, 10.6, 5.8, 8.0),
+            (-28.0,  5.0, -55.5,  7.4, 4.0, 6.0),
+            ( 38.0,  7.2, -57.0, 10.8, 6.2, 8.2),
+            ( 29.5,  5.4, -55.0,  7.6, 4.2, 6.0),
+            (-24.0, 12.6, -61.5,  6.2, 3.2, 4.6),
+            ( 25.5, 13.0, -62.0,  6.4, 3.4, 4.8),
+        ]
+
+        func macroField(_ px: Float, _ py: Float, _ pz: Float) -> Float {
+            var d: Float = -2.0
+            for L in lobes {
+                let dx = (px - L.0) / L.3
+                let dy = (py - L.1) / L.4
+                let dz = (pz - L.2) / L.5
+                let v = (1.0 - sqrt(dx * dx + dy * dy + dz * dz)) * 1.15
+                d = smax(d, v, 0.20)
+            }
+            return d
+        }
+
+        let totalVox = bakeW * bakeH * bakeD
+        var fieldD = [Float](repeating: -0.5, count: totalVox)
+        var fieldCov = [Float](repeating: 0.0, count: totalVox)
+
+        var vi = 0
+        for z in 0..<bakeD {
+            let vz = (Float(z) + 0.5) / Float(bakeD)
+            let pz = (vz - 0.5) * span.z + origin.z
+            let wzEdge = abs(vz - 0.5)
+            for y in 0..<bakeH {
+                let vy = (Float(y) + 0.5) / Float(bakeH)
+                let py = (vy - 0.5) * span.y + origin.y
+                let wyEdge = abs(vy - 0.5)
+                for x in 0..<bakeW {
+                    let vx = (Float(x) + 0.5) / Float(bakeW)
+                    let px = (vx - 0.5) * span.x + origin.x
+                    let wxEdge = abs(vx - 0.5)
+
+                    let baseD = macroField(px, py, pz)
+                    if baseD < -0.58 {
+                        vi += 1
+                        continue
+                    }
+
+                    let m = sampleCells(px * 0.024, py * 0.024, pz * 0.024)
+                    let qx = px + (m[2] - 0.5) * 4.4
+                    let qy = py + (m[1] - 0.5) * 3.2
+                    let qz = pz + (m[3] - 0.5) * 4.4
+                    let ca = sampleCells(qx * 0.052, qy * 0.052, qz * 0.052)
+                    let cb = sampleCells(
+                        qx * 0.125 + (ca[2] - 0.5) * 0.07,
+                        qy * 0.125 + (ca[0] - 0.5) * 0.07,
+                        qz * 0.125 + (ca[1] - 0.5) * 0.07
+                    )
+
+                    let cA = 0.64 * ca[1] + 0.265 * ca[2] + 0.095 * ca[3] - 0.485
+                    let cB = 0.64 * cb[1] + 0.265 * cb[2] + 0.095 * cb[3] - 0.485
+                    var d = macroField(qx, qy, qz) + 0.52 * (m[0] - 0.5) + 0.62 * cA + 0.40 * cB - 0.03
+
+                    let dx1 = (px + 2.4) / 3.8
+                    let dy1 = (py - 8.2) / 3.0
+                    let dz1 = (pz + 48.2) / 3.6
+                    let scoop1 = 0.26 * exp(-(dx1 * dx1 + dy1 * dy1 + dz1 * dz1))
+                    let dx2 = (px - 6.8) / 4.2
+                    let dy2 = (py - 7.0) / 3.2
+                    let dz2 = (pz + 49.0) / 4.0
+                    let scoop2 = 0.22 * exp(-(dx2 * dx2 + dy2 * dy2 + dz2 * dz2))
+                    d -= scoop1 + scoop2
+
+                    let baseCut = (py - 2.6) * 0.28 + 0.12 * (m[1] - 0.5)
+                    d = min(d, baseCut)
+
+                    let wall = max(wxEdge, max(wyEdge, wzEdge))
+                    let edgeFade = smoothstep(0.44, 0.495, wall)
+                    d = d + (-0.5 - d) * edgeFade
+
+                    fieldD[vi] = d
+                    fieldCov[vi] = smoothstep(-0.018, 0.18, d)
+                    vi += 1
+                }
+            }
+        }
+
+        func covAt(_ u: Float, _ v: Float, _ w: Float) -> Float {
+            if u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0 || w < 0.0 || w >= 1.0 { return 0.0 }
+            let ix = min(bakeW - 1, Int(u * Float(bakeW)))
+            let iy = min(bakeH - 1, Int(v * Float(bakeH)))
+            let iz = min(bakeD - 1, Int(w * Float(bakeD)))
+            return fieldCov[ix + (iy + iz * bakeH) * bakeW]
+        }
+
+        var mip0 = [UInt8](repeating: 0, count: totalVox * 4)
+        let sdx = sunDir.x / span.x
+        let sdy = sunDir.y / span.y
+        let sdz = sunDir.z / span.z
+        let ext: Float = 24.0
+        vi = 0
+        for z in 0..<bakeD {
+            let uz = (Float(z) + 0.5) / Float(bakeD)
+            for y in 0..<bakeH {
+                let uy = (Float(y) + 0.5) / Float(bakeH)
+                for x in 0..<bakeW {
+                    let ux = (Float(x) + 0.5) / Float(bakeW)
+                    let dVal = fieldD[vi]
+                    let cov = fieldCov[vi]
+
+                    var tau: Float = 0.0
+                    var step: Float = 0.024
+                    var cu = ux, cv = uy, cw = uz
+                    for _ in 0..<12 {
+                        let sd = covAt(cu + sdx * step * 0.5, cv + sdy * step * 0.5, cw + sdz * step * 0.5)
+                        tau += step * sd * ext
+                        if tau > 65.0 { break }
+                        cu += sdx * step
+                        cv += sdy * step
+                        cw += sdz * step
+                        step *= 1.28
+                    }
+                    let lightCache = 1.0 / (1.0 + 0.24 * tau)
+
+                    let cover = 0.31 * covAt(ux, uy + 0.06, uz)
+                        + 0.30 * covAt(ux, uy + 0.15, uz)
+                        + 0.23 * covAt(ux, uy + 0.30, uz)
+                        + 0.16 * covAt(ux, uy + 0.52, uz)
+                    let openSky = exp(-3.6 * cover)
+                    let outgoing = cov * (0.67 * exp(-0.21 * tau) + 0.33 * exp(-0.047 * tau))
+
+                    let bi = vi * 4
+                    mip0[bi]     = toU8(dVal + 0.5)
+                    mip0[bi + 1] = toU8(lightCache)
+                    mip0[bi + 2] = toU8(openSky)
+                    mip0[bi + 3] = toU8(outgoing)
+                    vi += 1
+                }
+            }
+        }
+
+        var bakeMips: [(data: [UInt8], w: Int, h: Int, d: Int)] = [(mip0, bakeW, bakeH, bakeD)]
+        for lv in 1..<4 {
+            let prev = bakeMips[lv - 1]
+            let nw = max(1, prev.w >> 1)
+            let nh = max(1, prev.h >> 1)
+            let nd = max(1, prev.d >> 1)
+            var dst = [UInt8](repeating: 0, count: nw * nh * nd * 4)
+            let pd = prev.data
+            let pw = prev.w
+            let ph = prev.h
+            for z in 0..<nd {
+                let pz = z * 2
+                for y in 0..<nh {
+                    let py = y * 2
+                    for x in 0..<nw {
+                        let px = x * 2
+                        var r = 0, g = 0, b = 0, a = 0
+                        for dz in 0..<2 {
+                            for dy in 0..<2 {
+                                for dx in 0..<2 {
+                                    let si = ((px + dx) + ((py + dy) + (pz + dz) * ph) * pw) * 4
+                                    r += Int(pd[si])
+                                    g += Int(pd[si + 1])
+                                    b += Int(pd[si + 2])
+                                    a += Int(pd[si + 3])
+                                }
+                            }
+                        }
+                        let di = (x + (y + z * nh) * nw) * 4
+                        dst[di]     = UInt8(r >> 3)
+                        dst[di + 1] = UInt8(g >> 3)
+                        dst[di + 2] = UInt8(b >> 3)
+                        dst[di + 3] = UInt8(a >> 3)
+                    }
+                }
+            }
+            bakeMips.append((dst, nw, nh, nd))
+        }
+
+        let cellsDesc = MTLTextureDescriptor()
+        cellsDesc.textureType = .type3D
+        cellsDesc.pixelFormat = .rgba8Unorm
+        cellsDesc.width = cellN
+        cellsDesc.height = cellN
+        cellsDesc.depth = cellN
+        cellsDesc.mipmapLevelCount = 1
+        cellsDesc.usage = [.shaderRead]
+        #if os(macOS)
+        cellsDesc.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        #else
+        cellsDesc.storageMode = .shared
+        #endif
+        if let tex = device.makeTexture(descriptor: cellsDesc) {
+            tex.label = "Hemoglobin.CloudCells48"
+            cellsData.withUnsafeBytes { raw in
+                if let base = raw.baseAddress {
+                    tex.replace(
+                        region: MTLRegionMake3D(0, 0, 0, cellN, cellN, cellN),
+                        mipmapLevel: 0,
+                        slice: 0,
+                        withBytes: base,
+                        bytesPerRow: cellN * 4,
+                        bytesPerImage: cellN * cellN * 4
+                    )
+                }
+            }
+            cloudCellsTexture = tex
+        }
+
+        let bakeDesc = MTLTextureDescriptor()
+        bakeDesc.textureType = .type3D
+        bakeDesc.pixelFormat = .rgba8Unorm
+        bakeDesc.width = bakeW
+        bakeDesc.height = bakeH
+        bakeDesc.depth = bakeD
+        bakeDesc.mipmapLevelCount = bakeMips.count
+        bakeDesc.usage = [.shaderRead]
+        #if os(macOS)
+        bakeDesc.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        #else
+        bakeDesc.storageMode = .shared
+        #endif
+        if let tex = device.makeTexture(descriptor: bakeDesc) {
+            tex.label = "Hemoglobin.CloudBake96x48x64"
+            for lv in 0..<bakeMips.count {
+                let m = bakeMips[lv]
+                m.data.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress {
+                        tex.replace(
+                            region: MTLRegionMake3D(0, 0, 0, m.w, m.h, m.d),
+                            mipmapLevel: lv,
+                            slice: 0,
+                            withBytes: base,
+                            bytesPerRow: m.w * 4,
+                            bytesPerImage: m.w * m.h * 4
+                        )
+                    }
+                }
+            }
+            cloudBakeTexture = tex
+        }
     }
 
     private func encodeBloomPasses(

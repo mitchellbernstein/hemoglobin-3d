@@ -144,7 +144,7 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
     let vp = camera_view_proj(scene.camera)
     let inv_vp = vp.try_inverse() ?? math.Mat4.IDENTITY
     let eye = camera_eye(scene.camera)
-    let sun_dir = math.Vec3.new(0.42f32, 0.72f32, 0.55f32).normalize_or_zero()
+    let sun_dir = math.Vec3.new(0.54f32, 0.29f32, -0.79f32).normalize_or_zero()
     let frustum = frustum_from_view_proj(vp)
 
     let cursor_rad = if scene.pointer_active == 1u32 && scene.cursor_hit == 1u32 {
@@ -170,24 +170,28 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
         inv_vp_col2: vec4_to_f4(inv_vp.z_axis),
         inv_vp_col3: vec4_to_f4(inv_vp.w_axis),
         camera_pos_time: f4(eye.x, eye.y, eye.z, scene.time_sec),
-        sun_dir_intensity: f4(sun_dir.x, sun_dir.y, sun_dir.z, 1.45f32),
-        // Crisp azure sky zenith -> misty pastel blue-white horizon.
-        sky_zenith_fog: f4(0.18f32, 0.36f32, 0.72f32, 0.019f32),
-        sky_horizon_bloom: f4(0.56f32, 0.70f32, 0.88f32, 0.58f32),
-        ground_ambient_exposure: f4(0.14f32, 0.22f32, 0.16f32, 1.08f32),
+        sun_dir_intensity: f4(sun_dir.x, sun_dir.y, sun_dir.z, 1.65f32),
+        // Deep cobalt zenith + cleaner aerial haze coefficient.
+        sky_zenith_fog: f4(0.025f32, 0.105f32, 0.420f32, 0.011f32),
+        // Warm golden-peach horizon + bloom strength.
+        sky_horizon_bloom: f4(0.880f32, 0.640f32, 0.500f32, 0.52f32),
+        // Meadow bounce RGB + exposure.
+        ground_ambient_exposure: f4(0.120f32, 0.220f32, 0.080f32, 0.96f32),
         viewport_wind: f4(scene.viewport_w.to_f32(), scene.viewport_h.to_f32(), scene.wind_strength, light_count.to_f32()),
-        fog_color_near: f4(0.52f32, 0.66f32, 0.82f32, scene.camera.z_near),
-        bloom_tint_far: f4(1.0f32, 1.0f32, 1.0f32, scene.camera.z_far),
+        // Cool azure sky ambient fill RGB + z_near.
+        fog_color_near: f4(0.200f32, 0.380f32, 0.780f32, scene.camera.z_near),
+        // Warm golden bloom tint RGB + z_far.
+        bloom_tint_far: f4(1.00f32, 0.95f32, 0.88f32, scene.camera.z_far),
         cursor_world_radius: f4(scene.cursor_x, scene.cursor_y, scene.cursor_z, cursor_rad),
         cloud_pull_pos_morph: pull_vec,
     }
 
     let total_triangles: u32 = 0u32
-    let total_entities: u32 = 1u32 + light_count
+    let total_entities: u32 = 2u32 + light_count
     let visible_entities: u32 = 0u32
     let culled_entities: u32 = 0u32
 
-    // Pass 0: Atmospheric Sky, Volumetric Sculpted Cumulus Clouds & Non-Polygonal 3D Ridged Mountains.
+    // Pass 0: Atmospheric Golden-Hour Sky & 3D Perlin-Worley Volumetric Cumulus Clouds.
     fb.draw_commands.push(DrawCommand {
         mesh_id: 0u32,
         pipeline_kind: PIPE_SKY,
@@ -200,7 +204,30 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
     })
     total_triangles = total_triangles + 1u32
 
-    // Pass 1: Rolling meadow terrain (distant polygonal hills replaced by continuous 3D raymarched mountains in sky_fs).
+    // Pass 1: Fixed world-space 360-degree displaced alpine mountain ring mesh.
+    let hills_r = scene.meshes.ranges[MESH_DISTANT_HILLS.to_u64()]
+    let hills_inst = fb.mesh_instances.len().to_u32()
+    push_world_mesh(
+        mut fb,
+        0.24f32, 0.31f32, 0.43f32, 0.92f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 1000u32,
+        math.Mat4.IDENTITY,
+    )
+    fb.draw_commands.push(DrawCommand {
+        mesh_id: MESH_DISTANT_HILLS,
+        pipeline_kind: PIPE_DISTANT_HILLS,
+        first_index: hills_r.first_index,
+        index_count: hills_r.index_count,
+        first_instance: hills_inst,
+        instance_count: 1u32,
+        base_vertex: 0i32,
+        sort_key: 100u32,
+    })
+    visible_entities = visible_entities + 1u32
+    total_triangles = total_triangles + hills_r.index_count / 3u32
+
+    // Pass 2: Rolling meadow terrain.
     let ter_r = scene.meshes.ranges[MESH_TERRAIN.to_u64()]
     let ter_inst = fb.mesh_instances.len().to_u32()
     push_world_mesh(

@@ -137,7 +137,7 @@ pub fn camera_rig_default(width: u32, height: u32) -> CameraRig {
         fov_y: 0.72f32,
         aspect: w / h,
         z_near: 0.1f32,
-        z_far: 120.0f32,
+        z_far: 180.0f32,
     }
 }
 

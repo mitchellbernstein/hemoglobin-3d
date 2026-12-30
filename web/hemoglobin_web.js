@@ -43,7 +43,7 @@ async function estimateGzipBytes(rawBytes) {
             // Fall through to approximation
         }
     }
-    return 66554; // Verified gzipped size of web/hemoglobin.wasm
+    return 67678; // Verified gzipped size of web/hemoglobin.wasm
 }
 
 /**
@@ -406,6 +406,333 @@ class HemoglobinWasm {
 // Primary Renderer: WebGPU
 // ============================================================================
 
+const CLOUD_CELL_N = 48;
+const CLOUD_BAKE_W = 96;
+const CLOUD_BAKE_H = 48;
+const CLOUD_BAKE_D = 64;
+const CLOUD_ORIGIN = [0.0, 8.8, -56.0];
+const CLOUD_SPAN = [108.0, 20.0, 40.0];
+const CLOUD_SUN_RAW = [0.54, 0.29, -0.79];
+const CLOUD_SUN_LEN = Math.hypot(CLOUD_SUN_RAW[0], CLOUD_SUN_RAW[1], CLOUD_SUN_RAW[2]);
+const CLOUD_SUN_DIR = [CLOUD_SUN_RAW[0] / CLOUD_SUN_LEN, CLOUD_SUN_RAW[1] / CLOUD_SUN_LEN, CLOUD_SUN_RAW[2] / CLOUD_SUN_LEN];
+
+let cachedCloudVolumes = null;
+
+function smoothstepJS(e0, e1, x) {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+}
+
+function smaxJS(a, b, k) {
+    const h = Math.max(k - Math.abs(a - b), 0) / k;
+    return Math.max(a, b) + h * h * k * 0.25;
+}
+
+function buildCloudVolumes(sunDir = CLOUD_SUN_DIR) {
+    let seed = 773134 >>> 0;
+    const rand = () => {
+        seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+        return seed / 4294967296;
+    };
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const smooth = (t) => t * t * (3 - 2 * t);
+
+    const makeValueLattice = (n) => {
+        const a = new Float32Array(n * n * n);
+        for (let i = 0; i < a.length; i++) a[i] = rand();
+        const mask = n - 1;
+        return (x, y, z) => {
+            const sx = x * n, sy = y * n, sz = z * n;
+            const ix = Math.floor(sx), iy = Math.floor(sy), iz = Math.floor(sz);
+            const u = smooth(sx - ix), v = smooth(sy - iy), w = smooth(sz - iz);
+            const x0 = ix & mask, x1 = (ix + 1) & mask;
+            const y0 = (iy & mask) * n, y1 = ((iy + 1) & mask) * n;
+            const z0 = (iz & mask) * n * n, z1 = ((iz + 1) & mask) * n * n;
+            const c000 = a[x0 + y0 + z0], c100 = a[x1 + y0 + z0];
+            const c010 = a[x0 + y1 + z0], c110 = a[x1 + y1 + z0];
+            const c001 = a[x0 + y0 + z1], c101 = a[x1 + y0 + z1];
+            const c011 = a[x0 + y1 + z1], c111 = a[x1 + y1 + z1];
+            const ab0 = lerp(c000, c100, u), cd0 = lerp(c010, c110, u);
+            const ab1 = lerp(c001, c101, u), cd1 = lerp(c011, c111, u);
+            return lerp(lerp(ab0, cd0, v), lerp(ab1, cd1, v), w);
+        };
+    };
+
+    const makeWorleyLattice = (n) => {
+        const a = new Float32Array(n * n * n * 3);
+        for (let i = 0; i < a.length; i++) a[i] = rand();
+        const mask = n - 1;
+        return (x, y, z) => {
+            const sx = x * n, sy = y * n, sz = z * n;
+            const ix = Math.floor(sx), iy = Math.floor(sy), iz = Math.floor(sz);
+            let minD2 = 9.0;
+            for (let dz = -1; dz <= 1; dz++) {
+                const cz = ((iz + dz) & mask) * n * n;
+                const pz = iz + dz - sz;
+                for (let dy = -1; dy <= 1; dy++) {
+                    const cy = ((iy + dy) & mask) * n;
+                    const py = iy + dy - sy;
+                    for (let dx = -1; dx <= 1; dx++) {
+                        const cx = (ix + dx) & mask;
+                        const q = (cx + cy + cz) * 3;
+                        const rx = ix + dx + a[q] - sx;
+                        const ry = py + a[q + 1];
+                        const rz = pz + a[q + 2];
+                        const d2 = rx * rx + ry * ry + rz * rz;
+                        if (d2 < minD2) minD2 = d2;
+                    }
+                }
+            }
+            return Math.max(0, 1 - Math.sqrt(minD2));
+        };
+    };
+
+    const f4 = makeValueLattice(4), f8 = makeValueLattice(8), f16 = makeValueLattice(16), f32 = makeValueLattice(32);
+    const w4 = makeWorleyLattice(4), w8 = makeWorleyLattice(8), w16 = makeWorleyLattice(16);
+
+    const N = CLOUD_CELL_N;
+    const cellsData = new Uint8Array(N * N * N * 4);
+    const cellsF = new Float32Array(N * N * N * 4);
+    let idx = 0;
+    for (let z = 0; z < N; z++) {
+        const nz = (z + 0.5) / N;
+        for (let y = 0; y < N; y++) {
+            const ny = (y + 0.5) / N;
+            for (let x = 0; x < N; x++) {
+                const nx = (x + 0.5) / N;
+                const r = 0.55 * f4(nx, ny, nz) + 0.25 * f8(nx, ny, nz) + 0.13 * f16(nx, ny, nz) + 0.07 * f32(nx, ny, nz);
+                const g = w4(nx, ny, nz);
+                const b = w8(nx, ny, nz);
+                const a = w16(nx, ny, nz);
+                cellsF[idx] = r; cellsData[idx++] = Math.min(255, Math.max(0, Math.round(r * 255)));
+                cellsF[idx] = g; cellsData[idx++] = Math.min(255, Math.max(0, Math.round(g * 255)));
+                cellsF[idx] = b; cellsData[idx++] = Math.min(255, Math.max(0, Math.round(b * 255)));
+                cellsF[idx] = a; cellsData[idx++] = Math.min(255, Math.max(0, Math.round(a * 255)));
+            }
+        }
+    }
+
+    const wrapN = (i) => {
+        let m = i % N;
+        return m < 0 ? m + N : m;
+    };
+    const sampleCells = (x, y, z, out) => {
+        const sx = x * N - 0.5, sy = y * N - 0.5, sz = z * N - 0.5;
+        const ix = Math.floor(sx), iy = Math.floor(sy), iz = Math.floor(sz);
+        const fx = sx - ix, fy = sy - iy, fz = sz - iz;
+        const x0 = wrapN(ix), x1 = wrapN(ix + 1);
+        const y0 = wrapN(iy) * N, y1 = wrapN(iy + 1) * N;
+        const z0 = wrapN(iz) * N * N, z1 = wrapN(iz + 1) * N * N;
+        const i000 = (x0 + y0 + z0) * 4, i100 = (x1 + y0 + z0) * 4;
+        const i010 = (x0 + y1 + z0) * 4, i110 = (x1 + y1 + z0) * 4;
+        const i001 = (x0 + y0 + z1) * 4, i101 = (x1 + y0 + z1) * 4;
+        const i011 = (x0 + y1 + z1) * 4, i111 = (x1 + y1 + z1) * 4;
+        for (let c = 0; c < 4; c++) {
+            const c00 = cellsF[i000 + c] + (cellsF[i100 + c] - cellsF[i000 + c]) * fx;
+            const c10 = cellsF[i010 + c] + (cellsF[i110 + c] - cellsF[i010 + c]) * fx;
+            const c01 = cellsF[i001 + c] + (cellsF[i101 + c] - cellsF[i001 + c]) * fx;
+            const c11 = cellsF[i011 + c] + (cellsF[i111 + c] - cellsF[i011 + c]) * fx;
+            const c0 = c00 + (c10 - c00) * fy;
+            const c1 = c01 + (c11 - c01) * fy;
+            out[c] = c0 + (c1 - c0) * fz;
+        }
+    };
+
+    // Sculpted cumulus cloud bank lobes [cx, cy, cz, rx, ry, rz] (no through-holes, sky breathing room at top center)
+    const lobes = [
+        [  0.0,  6.2, -55.0,  9.8, 5.4, 8.2],
+        [  4.2,  9.4, -56.2,  6.4, 4.8, 6.2],
+        [ -6.8,  7.6, -55.6,  7.0, 4.6, 6.4],
+        [ 11.4,  6.6, -54.5,  8.2, 4.8, 7.0],
+        [-14.8,  5.6, -53.8,  7.8, 4.2, 6.2],
+        [ 20.6,  5.0, -53.5,  7.2, 3.8, 6.0],
+        [ -3.4,  9.6, -54.8,  5.0, 3.6, 5.0],
+        [  9.6,  9.2, -55.8,  4.8, 3.4, 4.8],
+        [-36.5,  6.8, -58.0, 10.6, 5.8, 8.0],
+        [-28.0,  5.0, -55.5,  7.4, 4.0, 6.0],
+        [ 38.0,  7.2, -57.0, 10.8, 6.2, 8.2],
+        [ 29.5,  5.4, -55.0,  7.6, 4.2, 6.0],
+        [-24.0, 12.6, -61.5,  6.2, 3.2, 4.6],
+        [ 25.5, 13.0, -62.0,  6.4, 3.4, 4.8],
+    ];
+
+    const macroField = (px, py, pz) => {
+        let d = -2.0;
+        for (let i = 0; i < lobes.length; i++) {
+            const L = lobes[i];
+            const dx = (px - L[0]) / L[3];
+            const dy = (py - L[1]) / L[4];
+            const dz = (pz - L[2]) / L[5];
+            const v = (1.0 - Math.sqrt(dx * dx + dy * dy + dz * dz)) * 1.15;
+            d = smaxJS(d, v, 0.20);
+        }
+        return d;
+    };
+
+    const W = CLOUD_BAKE_W, H = CLOUD_BAKE_H, D = CLOUD_BAKE_D;
+    const totalVox = W * H * D;
+    const fieldD = new Float32Array(totalVox);
+    const fieldCov = new Float32Array(totalVox);
+    const ox = CLOUD_ORIGIN[0], oy = CLOUD_ORIGIN[1], oz = CLOUD_ORIGIN[2];
+    const sx = CLOUD_SPAN[0], sy = CLOUD_SPAN[1], sz = CLOUD_SPAN[2];
+    const m = [0, 0, 0, 0], ca = [0, 0, 0, 0], cb = [0, 0, 0, 0];
+
+    // Pass 1: Carve billowing SDF + domain-warped 3-scale Worley structure (solid interior, fluted front relief)
+    let vi = 0;
+    for (let z = 0; z < D; z++) {
+        const vz = (z + 0.5) / D;
+        const pz = (vz - 0.5) * sz + oz;
+        const wzEdge = Math.abs(vz - 0.5);
+        for (let y = 0; y < H; y++) {
+            const vy = (y + 0.5) / H;
+            const py = (vy - 0.5) * sy + oy;
+            const wyEdge = Math.abs(vy - 0.5);
+            for (let x = 0; x < W; x++) {
+                const vx = (x + 0.5) / W;
+                const px = (vx - 0.5) * sx + ox;
+                const wxEdge = Math.abs(vx - 0.5);
+
+                const baseD = macroField(px, py, pz);
+                if (baseD < -0.58) {
+                    fieldD[vi] = -0.5;
+                    fieldCov[vi] = 0.0;
+                    vi++;
+                    continue;
+                }
+
+                sampleCells(px * 0.024, py * 0.024, pz * 0.024, m);
+                const qx = px + (m[2] - 0.5) * 4.4;
+                const qy = py + (m[1] - 0.5) * 3.2;
+                const qz = pz + (m[3] - 0.5) * 4.4;
+                sampleCells(qx * 0.052, qy * 0.052, qz * 0.052, ca);
+                sampleCells(qx * 0.125 + (ca[2] - 0.5) * 0.07, qy * 0.125 + (ca[0] - 0.5) * 0.07, qz * 0.125 + (ca[1] - 0.5) * 0.07, cb);
+
+                const cA = 0.64 * ca[1] + 0.265 * ca[2] + 0.095 * ca[3] - 0.485;
+                const cB = 0.64 * cb[1] + 0.265 * cb[2] + 0.095 * cb[3] - 0.485;
+                let d = macroField(qx, qy, qz) + 0.52 * (m[0] - 0.5) + 0.62 * cA + 0.40 * cB - 0.03;
+
+                // Subtle asymmetric 3D front-surface scoop so sunlight carves relief without piercing through.
+                const dx1 = (px + 2.4) / 3.8, dy1 = (py - 8.2) / 3.0, dz1 = (pz + 48.2) / 3.6;
+                const scoop1 = 0.26 * Math.exp(-(dx1 * dx1 + dy1 * dy1 + dz1 * dz1));
+                const dx2 = (px - 6.8) / 4.2, dy2 = (py - 7.0) / 3.2, dz2 = (pz + 49.0) / 4.0;
+                const scoop2 = 0.22 * Math.exp(-(dx2 * dx2 + dy2 * dy2 + dz2 * dz2));
+                d -= scoop1 + scoop2;
+
+                // Flat convective condensation underside.
+                const baseCut = (py - 2.6) * 0.28 + 0.12 * (m[1] - 0.5);
+                d = Math.min(d, baseCut);
+
+                // Taper smoothly to zero inside the volume walls.
+                const wall = Math.max(wxEdge, Math.max(wyEdge, wzEdge));
+                const edgeFade = smoothstepJS(0.44, 0.495, wall);
+                d = d + (-0.5 - d) * edgeFade;
+
+                fieldD[vi] = d;
+                fieldCov[vi] = smoothstepJS(-0.018, 0.18, d);
+                vi++;
+            }
+        }
+    }
+
+    // Pass 2: Bake 12-step sun optical depth cone, 4-tap widening upward sky AO, and neighbor outgoing mass.
+    const covAt = (u, v, w) => {
+        if (u < 0 || u >= 1 || v < 0 || v >= 1 || w < 0 || w >= 1) return 0;
+        const ix = Math.min(W - 1, Math.floor(u * W));
+        const iy = Math.min(H - 1, Math.floor(v * H));
+        const iz = Math.min(D - 1, Math.floor(w * D));
+        return fieldCov[ix + (iy + iz * H) * W];
+    };
+
+    const mip0 = new Uint8Array(totalVox * 4);
+    const sdx = sunDir[0] / sx, sdy = sunDir[1] / sy, sdz = sunDir[2] / sz;
+    const ext = 24.0;
+    vi = 0;
+    for (let z = 0; z < D; z++) {
+        const uz = (z + 0.5) / D;
+        for (let y = 0; y < H; y++) {
+            const uy = (y + 0.5) / H;
+            for (let x = 0; x < W; x++) {
+                const ux = (x + 0.5) / W;
+                const dVal = fieldD[vi];
+                const cov = fieldCov[vi];
+
+                let tau = 0.0;
+                let step = 0.024;
+                let cu = ux, cv = uy, cw = uz;
+                for (let k = 0; k < 12; k++) {
+                    const sd = covAt(cu + sdx * step * 0.5, cv + sdy * step * 0.5, cw + sdz * step * 0.5);
+                    tau += step * sd * ext;
+                    if (tau > 65.0) break;
+                    cu += sdx * step;
+                    cv += sdy * step;
+                    cw += sdz * step;
+                    step *= 1.28;
+                }
+                const lightCache = 1.0 / (1.0 + 0.24 * tau);
+
+                const cover = 0.31 * covAt(ux, uy + 0.06, uz)
+                    + 0.30 * covAt(ux, uy + 0.15, uz)
+                    + 0.23 * covAt(ux, uy + 0.30, uz)
+                    + 0.16 * covAt(ux, uy + 0.52, uz);
+                const openSky = Math.exp(-3.6 * cover);
+                const outgoing = cov * (0.67 * Math.exp(-0.21 * tau) + 0.33 * Math.exp(-0.047 * tau));
+
+                const bi = vi * 4;
+                mip0[bi]     = Math.min(255, Math.max(0, Math.round((dVal + 0.5) * 255)));
+                mip0[bi + 1] = Math.min(255, Math.max(0, Math.round(lightCache * 255)));
+                mip0[bi + 2] = Math.min(255, Math.max(0, Math.round(openSky * 255)));
+                mip0[bi + 3] = Math.min(255, Math.max(0, Math.round(outgoing * 255)));
+                vi++;
+            }
+        }
+    }
+
+    // Pass 3: Build 3D 2x2x2 box-averaged mip chain (4 levels total)
+    const bakeMips = [{ data: mip0, w: W, h: H, d: D }];
+    for (let lv = 1; lv < 4; lv++) {
+        const prev = bakeMips[lv - 1];
+        const nw = Math.max(1, prev.w >> 1);
+        const nh = Math.max(1, prev.h >> 1);
+        const nd = Math.max(1, prev.d >> 1);
+        const dst = new Uint8Array(nw * nh * nd * 4);
+        const pd = prev.data;
+        const pw = prev.w, ph = prev.h;
+        for (let z = 0; z < nd; z++) {
+            const pz = z * 2;
+            for (let y = 0; y < nh; y++) {
+                const py = y * 2;
+                for (let x = 0; x < nw; x++) {
+                    const px = x * 2;
+                    let r = 0, g = 0, b = 0, a = 0;
+                    for (let dz = 0; dz < 2; dz++) {
+                        for (let dy = 0; dy < 2; dy++) {
+                            for (let dx = 0; dx < 2; dx++) {
+                                const si = ((px + dx) + ((py + dy) + (pz + dz) * ph) * pw) * 4;
+                                r += pd[si]; g += pd[si + 1]; b += pd[si + 2]; a += pd[si + 3];
+                            }
+                        }
+                    }
+                    const di = (x + (y + z * nh) * nw) * 4;
+                    dst[di]     = r >> 3;
+                    dst[di + 1] = g >> 3;
+                    dst[di + 2] = b >> 3;
+                    dst[di + 3] = a >> 3;
+                }
+            }
+        }
+        bakeMips.push({ data: dst, w: nw, h: nh, d: nd });
+    }
+
+    return { cells: { data: cellsData, size: N }, bakeMips };
+}
+
+function getCloudVolumes() {
+    if (!cachedCloudVolumes) {
+        cachedCloudVolumes = buildCloudVolumes(CLOUD_SUN_DIR);
+    }
+    return cachedCloudVolumes;
+}
+
 async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgsl') {
     if (!navigator.gpu) {
         return null;
@@ -449,7 +776,7 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
 
     device.pushErrorScope('validation');
 
-    // Explicit bind group layouts (distinct binding numbers 0..7 in @group(0))
+    // Explicit bind group layouts (distinct binding numbers 0..15 in @group(0))
     const sceneBGL = device.createBindGroupLayout({
         label: 'scene_bgl',
         entries: [
@@ -459,6 +786,10 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
             { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
             { binding: 10, visibility: GPUShaderStage.VERTEX, texture: { sampleType: 'float' } },
             { binding: 11, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
+            { binding: 12, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
+            { binding: 13, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
+            { binding: 14, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+            { binding: 15, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         ],
     });
 
@@ -622,6 +953,60 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
         addressModeV: 'clamp-to-edge',
     });
 
+    const cloudVols = getCloudVolumes();
+    const cn = cloudVols.cells.size;
+    const cloudCellsTex = device.createTexture({
+        label: 'cloud_cells_48',
+        dimension: '3d',
+        size: [cn, cn, cn],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture(
+        { texture: cloudCellsTex },
+        cloudVols.cells.data,
+        { bytesPerRow: cn * 4, rowsPerImage: cn },
+        [cn, cn, cn],
+    );
+    const cloudCellsView = cloudCellsTex.createView({ dimension: '3d' });
+
+    const bm0 = cloudVols.bakeMips[0];
+    const cloudBakeTex = device.createTexture({
+        label: 'cloud_bake_96x48x64',
+        dimension: '3d',
+        mipLevelCount: cloudVols.bakeMips.length,
+        size: [bm0.w, bm0.h, bm0.d],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    for (let lv = 0; lv < cloudVols.bakeMips.length; lv++) {
+        const m = cloudVols.bakeMips[lv];
+        device.queue.writeTexture(
+            { texture: cloudBakeTex, mipLevel: lv },
+            m.data,
+            { bytesPerRow: m.w * 4, rowsPerImage: m.h },
+            [m.w, m.h, m.d],
+        );
+    }
+    const cloudBakeView = cloudBakeTex.createView({ dimension: '3d' });
+
+    const cloudRepeatSampler = device.createSampler({
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'linear',
+        addressModeU: 'repeat',
+        addressModeV: 'repeat',
+        addressModeW: 'repeat',
+    });
+    const cloudClampSampler = device.createSampler({
+        magFilter: 'linear',
+        minFilter: 'linear',
+        mipmapFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+        addressModeW: 'clamp-to-edge',
+    });
+
     // Separate blur uniform buffers so queued passes never overwrite each other pre-submit
     const blurBufs = [0, 1, 2, 3].map((idx) =>
         device.createBuffer({
@@ -649,6 +1034,10 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
                 { binding: 3, resource: { buffer: lightBuf } },
                 { binding: 10, resource: bendView },
                 { binding: 11, resource: linearSampler },
+                { binding: 12, resource: cloudCellsView },
+                { binding: 13, resource: cloudBakeView },
+                { binding: 14, resource: cloudRepeatSampler },
+                { binding: 15, resource: cloudClampSampler },
             ],
         });
     };
@@ -1008,6 +1397,8 @@ async function createWebGPURenderer(canvas, geometry, shaderUrl = './shaders.wgs
         grassInstBuf.destroy();
         lightBuf.destroy();
         bendTex.destroy();
+        cloudCellsTex.destroy();
+        cloudBakeTex.destroy();
         blurBufs.forEach((b) => b.destroy());
         dofBufs.forEach((b) => b.destroy());
         device.destroy();
@@ -1091,27 +1482,18 @@ float fbm3(vec3 p) {
     }
     return sum;
 }
-float billow3D(vec3 p) {
-    float sum = 0.0;
-    float amp = 0.56;
-    float freq = 1.0;
-    for (int i = 0; i < 3; i++) {
-        float n = valueNoise3D(p * freq) * 2.0 - 1.0;
-        float puff = 1.0 - pow(max(abs(n), 1e-5), 0.72);
-        sum += amp * puff;
-        p += vec3(5.3, 2.9, 9.1);
-        freq *= 2.08;
-        amp *= 0.47;
-    }
-    return sum;
-}
+const vec3 CLOUD_ORIGIN = vec3(0.0, 8.8, -56.0);
+const vec3 CLOUD_SPAN = vec3(108.0, 20.0, 40.0);
+const vec3 SUN_DIRECT = vec3(3.15, 2.05, 1.25);
+const vec3 SKY_BELOW = vec3(0.14, 0.21, 0.30);
+
 float ignJitter(vec2 px) {
     return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
 }
 float cloudShadow(vec2 xz, float time) {
-    vec2 uv = xz * 0.085 + vec2(time * 0.035, time * 0.012);
+    vec2 uv = xz * 0.068 + vec2(time * 0.025, time * 0.010);
     float n = valueNoise(uv) * 0.62 + valueNoise(uv * 2.1 + vec2(4.3, -2.1)) * 0.38;
-    return mix(0.68, 1.0, smoothstep(0.32, 0.72, n));
+    return mix(0.62, 1.0, smoothstep(0.28, 0.72, n));
 }
 vec3 safeNorm(vec3 v) {
     float l2 = dot(v, v);
@@ -1119,6 +1501,18 @@ vec3 safeNorm(vec3 v) {
 }
 vec4 clipZoToGl(vec4 c) {
     return vec4(c.x, c.y, c.z * 2.0 - c.w, c.w);
+}
+vec3 computeSkyAir(vec3 rayDir, vec3 sunDir, vec3 zenith, vec3 horizon) {
+    vec3 rd = safeNorm(rayDir);
+    float mu = clamp(dot(rd, sunDir), -1.0, 1.0);
+    float y = rd.y + 0.035;
+    float fall = sqrt(0.0012 + y * y);
+    vec3 high = mix(zenith, horizon, exp(-7.2 * fall));
+    vec3 low = mix(SKY_BELOW, horizon, exp(-5.8 * fall));
+    vec3 air = mix(low, high, smoothstep(-0.08, 0.06, y));
+    float a = max(0.0, 1.0 - mu);
+    air += SUN_DIRECT * (0.042 * exp(-4.2 * a) + 0.16 * exp(-24.0 * a));
+    return max(air, vec3(0.0));
 }
 const float BEND_X_MIN = -9.5;
 const float BEND_X_SPAN = 19.0;
@@ -1139,10 +1533,10 @@ float evalSunShadow(vec3 worldP, vec3 sunDir) {
         float t = dot(oc, sunDir);
         if (t > 0.02) {
             float d = length(oc - sunDir * t);
-            minSh = min(minSh, smoothstep(0.24, 0.58, d));
+            minSh = min(minSh, smoothstep(0.24, 0.56, d));
         }
     }
-    return mix(0.38, 1.0, minSh);
+    return mix(0.20, 1.0, minSh);
 }
 
 vec3 evalPointLightsShadowed(vec3 worldP, vec3 worldN, float upBoost) {
@@ -1185,7 +1579,7 @@ float evalContactAO(vec2 xz) {
     for (int i = 0; i < ${MAX_POINT_LIGHTS_GL}; i++) {
         if (i >= uLightCount) break;
         vec2 d = xz - uLightPosRad[i].xz;
-        ao *= mix(0.42, 1.0, smoothstep(0.05, 0.72, dot(d, d)));
+        ao *= mix(0.36, 1.0, smoothstep(0.04, 0.72, dot(d, d)));
     }
     return ao;
 }
@@ -1231,6 +1625,7 @@ function createWebGL2Renderer(canvas, geometry) {
         }`,
         `#version 300 es
         precision highp float;
+        precision highp sampler3D;
         in vec2 vNdc;
         out vec4 fragColor;
         uniform mat4 uInvVP;
@@ -1238,7 +1633,10 @@ function createWebGL2Renderer(canvas, geometry) {
         uniform vec4 uSunDirInt;
         uniform vec4 uSkyZenith;
         uniform vec4 uSkyHorizon;
+        uniform vec4 uFogCol;
         uniform vec4 uCloudPull;
+        uniform sampler3D uCloudCells;
+        uniform sampler3D uCloudBake;
         uniform float uDirectOutput;
         uniform float uExposure;
         ${GLSL_COMMON}
@@ -1248,120 +1646,44 @@ function createWebGL2Renderer(canvas, geometry) {
             float denom = max(1.0 + g2 - 2.0 * g * mu, 0.02);
             return (1.0 - g2) / (4.0 * 3.14159265 * denom * sqrt(denom));
         }
-        float cumulusLobe(vec3 p, vec3 c, vec3 rad) {
-            return max(0.0, 1.0 - length((p - c) / rad));
+        vec3 cloudCoord(vec3 p) {
+            return (p - CLOUD_ORIGIN) / CLOUD_SPAN + vec3(0.5);
         }
-        float sampleCloudDensity(vec3 p, float time, vec4 cloudPull) {
-            vec3 drift = vec3(sin(time * 0.045) * 1.4, 0.0, 0.0);
-            vec3 q = p - drift;
-            if (cloudPull.w <= 0.01 && (abs(q.x) > 52.0 || q.y < -0.5 || q.y > 17.5)) return 0.0;
-            float hero = cumulusLobe(q, vec3(0.0, 4.2, -52.0), vec3(10.8, 6.8, 8.6));
-            hero = max(hero, cumulusLobe(q, vec3(-8.8, 2.5, -50.8), vec3(8.6, 5.2, 7.2)));
-            hero = max(hero, cumulusLobe(q, vec3(9.2, 2.8, -51.2), vec3(8.8, 5.4, 7.4)));
-            hero = max(hero, cumulusLobe(q, vec3(-15.5, 1.8, -49.5), vec3(6.4, 3.8, 5.6)));
-            hero = max(hero, cumulusLobe(q, vec3(15.8, 2.0, -49.8), vec3(6.2, 3.9, 5.5)));
-            hero = max(hero, cumulusLobe(q, vec3(2.0, 8.8, -52.6), vec3(6.6, 5.6, 6.2)));
-            hero = max(hero, cumulusLobe(q, vec3(-4.6, 7.4, -52.2), vec3(5.8, 4.8, 5.6)));
-            hero = max(hero, cumulusLobe(q, vec3(6.8, 6.8, -52.4), vec3(4.6, 3.8, 4.6)));
-            float leftC = max(
-                cumulusLobe(q, vec3(-40.0, 3.2, -54.0), vec3(9.4, 5.6, 7.4)),
-                cumulusLobe(q, vec3(-33.0, 1.8, -52.5), vec3(6.6, 4.0, 5.6))
-            );
-            float rightC = max(
-                cumulusLobe(q, vec3(38.5, 4.0, -53.0), vec3(9.6, 6.0, 7.6)),
-                cumulusLobe(q, vec3(31.4, 2.2, -51.8), vec3(6.8, 4.2, 5.8))
-            );
-            float shape = max(hero, max(leftC, rightC));
-            if (cloudPull.w > 0.01) {
-                vec3 anchor = vec3(0.0, 6.0, -48.0);
-                vec3 seg = cloudPull.xyz - anchor;
-                float segLenSq = max(dot(seg, seg), 1.0);
-                float h = clamp(dot(p - anchor, seg) / segLenSq, 0.0, 1.0);
-                vec3 closest = anchor + seg * h;
-                float tubeR = mix(5.2, 1.85, h) * (0.65 + 0.35 * cloudPull.w);
-                shape = max(shape, max(0.0, 1.0 - length(p - closest) / tubeR) * cloudPull.w);
-            }
-            if (shape <= 0.02) return 0.0;
-            float baseCut = smoothstep(0.35, 2.25, q.y + (cloudPull.w > 0.01 ? 5.5 : 0.0));
-            vec3 warp = vec3(
-                valueNoise3D(q * 0.13 + vec3(1.7, 0.0, 3.1)) - 0.5,
-                valueNoise3D(q * 0.13 + vec3(5.3, 2.1, 0.4)) - 0.5,
-                valueNoise3D(q * 0.13 + vec3(2.9, 4.7, 6.2)) - 0.5
-            ) * 2.1;
-            float billow = billow3D((q + warp) * 0.17 + vec3(time * 0.012, 0.0, 0.0));
-            float cleft = valueNoise(q.xz * 0.19 + vec2(3.1, -1.7));
-            float erosion = (1.0 - billow) * 0.50 + (1.0 - cleft) * 0.14 * smoothstep(1.8, 7.5, q.y);
-            return smoothstep(0.08, 0.42, shape * baseCut - erosion);
+        float cloudCellVal(vec4 c) {
+            return dot(c.gba, vec3(0.64, 0.265, 0.095)) - 0.485;
         }
-        float sampleCloudDensityCheap(vec3 p, float time, vec4 cloudPull) {
-            vec3 drift = vec3(sin(time * 0.045) * 1.4, 0.0, 0.0);
-            vec3 q = p - drift;
-            if (cloudPull.w <= 0.01 && (abs(q.x) > 52.0 || q.y < -0.5 || q.y > 17.5)) return 0.0;
-            float hero = cumulusLobe(q, vec3(0.0, 4.2, -52.0), vec3(10.8, 6.8, 8.6));
-            hero = max(hero, cumulusLobe(q, vec3(-8.8, 2.5, -50.8), vec3(8.6, 5.2, 7.2)));
-            hero = max(hero, cumulusLobe(q, vec3(9.2, 2.8, -51.2), vec3(8.8, 5.4, 7.4)));
-            hero = max(hero, cumulusLobe(q, vec3(-15.5, 1.8, -49.5), vec3(6.4, 3.8, 5.6)));
-            hero = max(hero, cumulusLobe(q, vec3(15.8, 2.0, -49.8), vec3(6.2, 3.9, 5.5)));
-            hero = max(hero, cumulusLobe(q, vec3(2.0, 8.8, -52.6), vec3(6.6, 5.6, 6.2)));
-            hero = max(hero, cumulusLobe(q, vec3(-4.6, 7.4, -52.2), vec3(5.8, 4.8, 5.6)));
-            hero = max(hero, cumulusLobe(q, vec3(6.8, 6.8, -52.4), vec3(4.6, 3.8, 4.6)));
-            float leftC = max(
-                cumulusLobe(q, vec3(-40.0, 3.2, -54.0), vec3(9.4, 5.6, 7.4)),
-                cumulusLobe(q, vec3(-33.0, 1.8, -52.5), vec3(6.6, 4.0, 5.6))
-            );
-            float rightC = max(
-                cumulusLobe(q, vec3(38.5, 4.0, -53.0), vec3(9.6, 6.0, 7.6)),
-                cumulusLobe(q, vec3(31.4, 2.2, -51.8), vec3(6.8, 4.2, 5.8))
-            );
-            float shape = max(hero, max(leftC, rightC));
-            if (cloudPull.w > 0.01) {
-                vec3 anchor = vec3(0.0, 6.0, -48.0);
-                vec3 seg = cloudPull.xyz - anchor;
-                float segLenSq = max(dot(seg, seg), 1.0);
-                float h = clamp(dot(p - anchor, seg) / segLenSq, 0.0, 1.0);
-                vec3 closest = anchor + seg * h;
-                float tubeR = mix(5.2, 1.85, h) * (0.65 + 0.35 * cloudPull.w);
-                shape = max(shape, max(0.0, 1.0 - length(p - closest) / tubeR) * cloudPull.w);
-            }
-            if (shape <= 0.02) return 0.0;
-            float baseCut = smoothstep(0.35, 2.25, q.y + (cloudPull.w > 0.01 ? 5.5 : 0.0));
-            float coarse = valueNoise3D(q * 0.16 + vec3(time * 0.012, 0.0, 0.0));
-            return smoothstep(0.08, 0.44, shape * baseCut - (1.0 - coarse) * 0.42);
+        float cloudMask(float d) {
+            return smoothstep(-0.018, 0.181, d);
         }
-        float mountainHeight(vec2 xz) {
-            vec2 q = xz * 0.055 + vec2(1.4, -0.9);
-            vec2 w = vec2(
-                valueNoise(q * 1.15 + vec2(2.3, 7.1)) - 0.5,
-                valueNoise(q * 1.15 + vec2(6.4, 1.9)) - 0.5
-            ) * 0.65;
-            vec2 p = q + w;
-            float h = 0.0;
-            float amp = 1.0;
-            float weight = 1.0;
-            float normSum = 0.0;
-            for (int i = 0; i < 4; i++) {
-                float n = valueNoise(p) * 2.0 - 1.0;
-                float ridge = 1.0 - abs(n);
-                ridge = ridge * ridge * weight;
-                weight = clamp(ridge * 1.65, 0.35, 1.0);
-                h += ridge * amp;
-                normSum += amp;
-                p = vec2(p.x * 1.62 - p.y * 1.24, p.x * 1.24 + p.y * 1.62) + vec2(4.7, 2.3);
-                amp *= 0.48;
-            }
-            h /= max(normSum, 0.001);
-            float depthRise = smoothstep(-22.0, -52.0, xz.y);
-            float valley = 1.0 - 0.52 * exp(-(xz.x * xz.x) * 0.0032);
-            float sidePeaks = 1.0 + 0.38 * smoothstep(10.0, 34.0, abs(xz.x));
-            return -1.4 + (h * 11.8 * valley * sidePeaks + 2.8 * valley) * (0.28 + 0.72 * depthRise);
+        float cloudBoundary(vec3 p, float d, float time) {
+            vec3 scroll = vec3(-time * 0.004, -time * 0.002, time * 0.001);
+            vec4 a = textureLod(uCloudCells, p * 0.068 + scroll, 0.0);
+            vec4 b = textureLod(uCloudCells, p * 0.175 + (a.gbr - vec3(0.5)) * 0.065 + scroll * 1.65, 0.0);
+            float ripple = 0.26 * cloudCellVal(a) + 0.12 * (a.r - 0.5) + 0.16 * cloudCellVal(b);
+            return d + ripple * 0.96;
         }
-        vec3 mountainNormal(vec2 xz) {
-            float eps = 0.20;
-            return safeNorm(vec3(
-                mountainHeight(xz - vec2(eps, 0.0)) - mountainHeight(xz + vec2(eps, 0.0)),
-                2.0 * eps,
-                mountainHeight(xz - vec2(0.0, eps)) - mountainHeight(xz + vec2(0.0, eps))
-            ));
+        float cloudTendrilD(vec3 p, vec4 cloudPull) {
+            if (cloudPull.w <= 0.01) return -1.0;
+            vec3 anchor = vec3(0.0, 7.2, -48.0);
+            vec3 seg = cloudPull.xyz - anchor;
+            float segLenSq = max(dot(seg, seg), 1.0);
+            float h = clamp(dot(p - anchor, seg) / segLenSq, 0.0, 1.0);
+            vec3 closest = anchor + seg * h;
+            float tubeR = mix(5.0, 1.65, h) * (0.65 + 0.35 * cloudPull.w);
+            return (1.0 - length(p - closest) / tubeR) * 0.65 * cloudPull.w - 0.18;
+        }
+        vec2 intersectAABB(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax) {
+            vec3 safeRd = vec3(
+                abs(rd.x) < 1e-6 ? (rd.x < 0.0 ? -1e-6 : 1e-6) : rd.x,
+                abs(rd.y) < 1e-6 ? (rd.y < 0.0 ? -1e-6 : 1e-6) : rd.y,
+                abs(rd.z) < 1e-6 ? (rd.z < 0.0 ? -1e-6 : 1e-6) : rd.z
+            );
+            vec3 invRd = 1.0 / safeRd;
+            vec3 t0 = (bmin - ro) * invRd;
+            vec3 t1 = (bmax - ro) * invRd;
+            vec3 tlo = min(t0, t1);
+            vec3 thi = max(t0, t1);
+            return vec2(max(0.0, max(tlo.x, max(tlo.y, tlo.z))), min(thi.x, min(thi.y, thi.z)));
         }
         void main() {
             vec4 wf = uInvVP * vec4(vNdc, 1.0, 1.0);
@@ -1369,108 +1691,102 @@ function createWebGL2Renderer(canvas, geometry) {
             vec3 rd = safeNorm(wf.xyz / max(wf.w, 1e-5) - ro);
             float time = uCamPosTime.w;
             vec3 sunDir = safeNorm(uSunDirInt.xyz);
-            float mu = dot(rd, sunDir);
-            float elev = clamp(rd.y, -0.25, 1.0);
-            float grad = pow(max(clamp(1.0 - clamp(elev, 0.0, 1.0) * 1.48, 0.0, 1.0), 1e-5), 1.32);
-            vec3 sky = mix(vec3(0.028, 0.125, 0.50), vec3(0.17, 0.35, 0.66), grad);
-            float bandDiff = rd.y - 0.015;
-            sky += vec3(0.36, 0.50, 0.72) * (exp(-(bandDiff * bandDiff) * 34.0) * 0.18);
-            float sunCos = max(mu, 1e-5);
-            sky += vec3(0.92, 0.84, 0.66) * (pow(sunCos, 12.0) * 0.10 + pow(sunCos, 160.0) * 0.22);
+            float mu = clamp(dot(rd, sunDir), -1.0, 1.0);
+            float a = max(0.0, 1.0 - mu);
 
-            if (rd.z < -0.12 && rd.y > -0.12) {
-                float tNear = max(0.0, (-36.0 - ro.z) / rd.z);
-                float tFar = (-68.0 - ro.z) / rd.z;
-                if (uCloudPull.w > 0.01) tNear = max(0.0, (-2.0 - ro.z) / rd.z);
-                if (tFar > tNear) {
-                    const int STEPS = 32;
-                    float dt = (tFar - tNear) / float(STEPS);
-                    float jitter = ignJitter(gl_FragCoord.xy) * dt;
-                    float trans = 1.0;
-                    vec3 lightAcc = vec3(0.0);
-                    float phase = 0.22 + 0.335 * hgPhase(mu, 0.64) + 0.043 * hgPhase(mu, 0.89) + 0.130 * hgPhase(mu, -0.28);
-                    float frontRel = smoothstep(0.0, 0.85, -mu);
-                    vec3 sunCol = vec3(1.38, 1.26, 1.06);
-                    vec3 skyAmb = vec3(0.18, 0.26, 0.44);
-                    vec3 groundBounce = vec3(0.14, 0.20, 0.30);
-                    for (int i = 0; i < STEPS; i++) {
-                        float t = tNear + jitter + float(i) * dt;
-                        vec3 p = ro + rd * t;
-                        float d = sampleCloudDensity(p, time, uCloudPull);
-                        if (d > 0.008) {
-                            float ds = sampleCloudDensityCheap(p + sunDir * 1.5, time, uCloudPull) * 0.65
-                                     + sampleCloudDensityCheap(p + sunDir * 3.6, time, uCloudPull) * 0.95
-                                     + sampleCloudDensityCheap(p + sunDir * 7.2, time, uCloudPull) * 1.25
-                                     + sampleCloudDensityCheap(p + sunDir * 13.0, time, uCloudPull) * 1.45;
-                            float tau = ds * 1.45;
-                            float beam = phase * exp(-tau);
-                            float multi = (0.406 + 0.103 * mu) * exp(-0.32 * tau)
-                                        + (0.221 + 0.020 * mu) * exp(-0.094 * tau)
-                                        + 0.068 * exp(-0.034 * tau);
-                            float powder = 1.0 - exp(-d * 3.8);
-                            float dUp = sampleCloudDensityCheap(p + vec3(0.0, 3.6, 0.0), time, uCloudPull);
-                            float openSky = exp(-dUp * 1.65);
-                            float relief = mix(1.0, mix(0.32, 1.0, openSky), frontRel);
-                            float hNorm = clamp((p.y - 0.5) / 9.5, 0.0, 1.0);
-                            vec3 directL = sunCol * ((beam * 0.92 + multi * 0.78) * (0.58 + 0.52 * powder) * relief);
-                            vec3 ambL = mix(groundBounce, skyAmb, clamp(0.22 + openSky * 0.54 + hNorm * 0.28, 0.0, 1.0));
-                            vec3 cCol = directL + ambL * 0.62;
-                            float alpha = 1.0 - exp(-d * dt * 0.64);
-                            lightAcc += trans * cCol * alpha;
-                            trans *= (1.0 - alpha);
-                            if (trans < 0.02) break;
-                        }
-                    }
-                    sky = sky * trans + lightAcc;
-                }
+            vec3 air = computeSkyAir(rd, sunDir, uSkyZenith.rgb, uSkyHorizon.rgb);
+            vec3 sky = air;
+            vec3 skyAmb = uFogCol.rgb;
+
+            vec3 vUv = rd * vec3(1.16, 5.4, 1.85) + ro * 0.010 - vec3(time * 0.0012, 0.0, 0.0);
+            vec4 va0 = textureLod(uCloudCells, vUv * 0.24, 0.0);
+            vec4 va1 = textureLod(uCloudCells, vUv * 0.62 + (va0.rga - vec3(0.5)) * 0.16, 0.0);
+            float vapour = smoothstep(0.50, 0.80, va0.r * 0.60 + va1.r * 0.40);
+            sky += (SUN_DIRECT * 0.30 + skyAmb * 0.55) * (vapour * 0.075 * (0.35 + 0.65 * exp(-7.0 * abs(rd.y + 0.03))));
+
+            sky += SUN_DIRECT * (0.36 * exp(-160.0 * a) + 1.4 * exp(-1200.0 * a));
+            float disk = smoothstep(0.99945, 0.99982, mu);
+            sky += SUN_DIRECT * (16.0 * disk);
+
+            float pullW = uCloudPull.w;
+            vec3 bmin = CLOUD_ORIGIN - CLOUD_SPAN * 0.5;
+            vec3 bmax = CLOUD_ORIGIN + CLOUD_SPAN * 0.5;
+            if (pullW > 0.01) {
+                bmin.y = min(bmin.y, -1.5);
+                bmax.z = max(bmax.z, -2.0);
             }
+            vec2 bounds = intersectAABB(ro, rd, bmin, bmax);
+            if (bounds.y > bounds.x) {
+                const int STEPS = 72;
+                float spanT = bounds.y - bounds.x;
+                float stepBase = max(0.30, spanT / float(STEPS));
+                float jitter = ignJitter(gl_FragCoord.xy) * 0.50;
+                float t = bounds.x + jitter * stepBase;
+                float trans = 1.0;
+                vec3 lightAcc = vec3(0.0);
+                float firstT = 0.0;
 
-            if (rd.y < 0.30 && rd.z < 0.12) {
-                float t = 14.0;
-                float prevT = t;
-                bool hitM = false;
-                for (int i = 0; i < 28; i++) {
+                float phase = 0.20 + 0.36 * hgPhase(mu, 0.64) + 0.055 * hgPhase(mu, 0.89) + 0.12 * hgPhase(mu, -0.28);
+                float frontRel = smoothstep(0.03, 0.91, -mu);
+                vec3 bounceCol = vec3(0.16, 0.19, 0.26);
+                vec3 invSpan = 1.0 / CLOUD_SPAN;
+
+                for (int i = 0; i < STEPS; i++) {
+                    if (t >= bounds.y || trans < 0.008) break;
+                    float ds = stepBase * (0.65 + 0.012 * t);
                     vec3 p = ro + rd * t;
-                    if (p.y <= mountainHeight(p.xz)) { hitM = true; break; }
-                    prevT = t;
-                    t += max(0.55, (t - 10.0) * 0.075);
-                    if (t > 54.0) break;
-                }
-                if (hitM) {
-                    float lo = prevT;
-                    float hi = t;
-                    for (int r = 0; r < 4; r++) {
-                        float mid = (lo + hi) * 0.5;
-                        vec3 mp = ro + rd * mid;
-                        if (mp.y <= mountainHeight(mp.xz)) hi = mid; else lo = mid;
+                    vec3 uv = cloudCoord(p);
+                    bool inBox = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 && uv.z >= 0.0 && uv.z <= 1.0;
+                    float d = inBox ? (textureLod(uCloudBake, uv, 0.0).r - 0.5) : -0.6;
+                    if (pullW > 0.01) d = max(d, cloudTendrilD(p, uCloudPull));
+                    if (d < -0.16) { t += ds; continue; }
+                    if (d < 0.36) d = cloudBoundary(p, d, time);
+                    float k = cloudMask(d);
+                    if (k > 0.002) {
+                        vec3 uv1 = clamp(cloudCoord(p + sunDir * 0.95), vec3(0.0), vec3(1.0));
+                        vec3 uv2 = clamp(cloudCoord(p + sunDir * 2.55), vec3(0.0), vec3(1.0));
+                        float d1 = textureLod(uCloudBake, uv1, 0.0).r - 0.5;
+                        float k1 = cloudMask(cloudBoundary(p + sunDir * 0.95, d1, time));
+                        float k2 = cloudMask(textureLod(uCloudBake, uv2, 0.0).r - 0.5);
+
+                        vec3 cuv = clamp(uv, vec3(0.0), vec3(1.0));
+                        vec4 bakeHere = textureLod(uCloudBake, cuv, 0.0);
+                        vec4 bakeFar = textureLod(uCloudBake, clamp(uv + sunDir * invSpan * 4.2, vec3(0.0), vec3(1.0)), 0.0);
+                        float tauCache = (1.0 / max(0.022, bakeFar.g) - 1.0) / 0.24;
+                        float tau = (0.14 * k + 0.52 * k1 + 0.85 * k2) * 2.2 + tauCache * 0.85;
+
+                        float beam = phase * exp(-tau);
+                        float multi = (0.406 + 0.103 * mu) * exp(-0.32 * tau)
+                                    + (0.221 + 0.020 * mu) * exp(-0.094 * tau)
+                                    + 0.068 * exp(-0.034 * tau);
+                        vec4 bakeM2 = textureLod(uCloudBake, cuv, 2.0);
+                        vec4 bakeM3 = textureLod(uCloudBake, clamp(uv + vec3(0.0, 0.05, 0.0), vec3(0.0), vec3(1.0)), 3.0);
+                        float indirect = bakeM2.a * 0.32 + bakeM3.a * 0.50;
+
+                        float openSky = inBox ? bakeHere.b : 1.0;
+                        float hNorm = clamp(uv.y, 0.0, 1.0);
+                        float powder = 1.0 - exp(-k * 3.8);
+                        float relief = mix(1.0, mix(0.32, 1.0, openSky), frontRel);
+                        vec3 fill = skyAmb * (0.14 + 0.22 * hNorm + (0.30 + 0.46 * hNorm) * openSky)
+                                  + bounceCol * (0.14 + 0.10 * (1.0 - hNorm));
+                        vec3 cCol = (SUN_DIRECT * (beam * 0.78 + (multi * 0.52 + indirect * 0.40) * (0.56 + 0.50 * powder)) + fill * 0.88) * relief;
+
+                        float w = trans * (1.0 - exp(-k * ds * 1.18));
+                        firstT += w * t;
+                        lightAcc += w * cCol;
+                        trans -= w;
                     }
-                    float ht = (lo + hi) * 0.5;
-                    vec3 mp = ro + rd * ht;
-                    vec3 mn = mountainNormal(mp.xz);
-                    float slope = clamp(mn.y, 0.0, 1.0);
-                    float hNorm = clamp((mp.y + 0.5) / 11.0, 0.0, 1.0);
-                    vec3 forest = vec3(0.018, 0.048, 0.024);
-                    vec3 moss = vec3(0.056, 0.112, 0.040);
-                    vec3 rock = vec3(0.105, 0.125, 0.165);
-                    float rockMask = 1.0 - smoothstep(0.62, 0.84, slope);
-                    vec3 mAlbedo = mix(mix(forest, moss, hNorm * 0.7), rock, rockMask * 0.78);
-                    float ndl = clamp(dot(mn, sunDir), 0.0, 1.0);
-                    vec3 shadowAmb = vec3(0.030, 0.068, 0.165);
-                    vec3 sunTint = vec3(1.18, 1.06, 0.88);
-                    float rim = pow(max(1.0 - clamp(dot(mn, -rd), 0.0, 1.0), 1e-5), 3.0) * smoothstep(0.1, 0.8, ndl + 0.25) * 0.14;
-                    vec3 mLit = mAlbedo * (shadowAmb * 1.6 + sunTint * ndl * 2.15) + vec3(0.28, 0.38, 0.52) * rim;
-                    float valleyMist = exp(-max(mp.y + 0.6, 0.0) * 0.55) * 0.26;
-                    float aerial = 1.0 - exp(-max(ht - 18.0, 0.0) * 0.026);
-                    sky = mix(mLit, vec3(0.18, 0.33, 0.56), clamp(aerial * 0.56 + valleyMist, 0.0, 0.68));
+                    t += ds;
                 }
+                float travel = firstT + trans * bounds.y;
+                float haze = 1.0 - exp(-0.0028 * travel);
+                vec3 cloudOut = mix(lightAcc, air * (1.0 - trans), haze);
+                sky = cloudOut + trans * sky;
             }
 
             sky = max(sky, vec3(0.0));
-            if (uDirectOutput > 0.5) {
-                fragColor = vec4(linearToSrgb(acesFilmic(sky * uExposure)), 1.0);
-            } else {
-                fragColor = vec4(sky, 0.0);
-            }
+            if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(sky * uExposure)), 1.0);
+            else fragColor = vec4(sky, 0.0);
         }`, 'sky');
 
     const hillsProg = compileGLProgram(gl, `#version 300 es
@@ -1479,14 +1795,78 @@ function createWebGL2Renderer(canvas, geometry) {
         layout(location = 1) in vec4 aNormV;
         layout(location = 2) in vec4 aColor;
         uniform mat4 uVP;
+        out vec3 vWorldP;
+        out vec3 vWorldN;
+        out float vVR;
+        out float vElevHint;
         ${GLSL_COMMON}
         void main() {
             gl_Position = clipZoToGl(uVP * vec4(aPosU.xyz, 1.0));
+            vWorldP = aPosU.xyz;
+            vWorldN = safeNorm(aNormV.xyz);
+            vVR = aNormV.w;
+            vElevHint = aColor.w;
         }`,
         `#version 300 es
         precision highp float;
+        in vec3 vWorldP;
+        in vec3 vWorldN;
+        in float vVR;
+        in float vElevHint;
         out vec4 fragColor;
-        void main() { fragColor = vec4(0.12, 0.22, 0.38, 0.0); }`, 'hills');
+        uniform vec4 uCamPosTime;
+        uniform vec4 uSunDirInt;
+        uniform vec4 uSkyZenith;
+        uniform vec4 uSkyHorizon;
+        uniform vec4 uFogCol;
+        uniform float uDirectOutput;
+        uniform float uExposure;
+        ${GLSL_COMMON}
+        ${GLSL_TONEMAP_FUNCS}
+        void main() {
+            vec3 ro = uCamPosTime.xyz;
+            vec3 toCam = ro - vWorldP;
+            float dist = length(toCam);
+            vec3 rd = -toCam / max(dist, 1e-4);
+            vec3 sunDir = safeNorm(uSunDirInt.xyz);
+            vec3 skyAmb = uFogCol.rgb;
+
+            vec2 xz = vWorldP.xz;
+            float n1 = valueNoise(xz * 0.22);
+            float n2 = valueNoise(xz * 0.58 + vec2(3.7, -5.1));
+            float n3 = valueNoise(xz * 1.45 - vec2(2.3, 4.9));
+            float nxDet = (valueNoise((xz + vec2(0.45, 0.0)) * 0.58 + vec2(3.7, -5.1)) - n2) * 2.1
+                        + (valueNoise((xz + vec2(0.22, 0.0)) * 1.45 - vec2(2.3, 4.9)) - n3) * 1.1;
+            float nzDet = (valueNoise((xz + vec2(0.0, 0.45)) * 0.58 + vec2(3.7, -5.1)) - n2) * 2.1
+                        + (valueNoise((xz + vec2(0.0, 0.22)) * 1.45 - vec2(2.3, 4.9)) - n3) * 1.1;
+            vec3 n = safeNorm(vWorldN + vec3(-nxDet, (n1 - 0.5) * 0.18, -nzDet));
+
+            float slope = clamp(n.y, 0.0, 1.0);
+            float hNorm = clamp((vWorldP.y + 1.0) / 14.0, 0.0, 1.0);
+            vec3 forest = vec3(0.016, 0.052, 0.022);
+            vec3 alpineGrass = vec3(0.048, 0.128, 0.034);
+            vec3 granite = vec3(0.068, 0.084, 0.118);
+            vec3 ridgeCrest = vec3(0.175, 0.188, 0.215);
+            float rockMask = 1.0 - smoothstep(0.68, 0.90, slope);
+            vec3 albedo = mix(forest, alpineGrass, smoothstep(0.10, 0.62, hNorm + (n1 - 0.5) * 0.28));
+            albedo = mix(albedo, granite, rockMask * 0.86);
+            albedo = mix(albedo, ridgeCrest, smoothstep(0.68, 0.95, hNorm) * (0.40 + 0.60 * n2));
+
+            float ndl = clamp(dot(n, sunDir), 0.0, 1.0);
+            float ndv = clamp(dot(n, -rd), 0.0, 1.0);
+            vec3 key = SUN_DIRECT * (ndl * 0.58);
+            vec3 fill = skyAmb * ((0.28 + 0.72 * clamp(n.y, 0.0, 1.0)) * 0.44);
+            float rim = pow(max(1.0 - ndv, 1e-5), 3.0) * smoothstep(0.0, 0.85, dot(rd, sunDir) + 0.25);
+            vec3 lit = albedo * (key + fill) + SUN_DIRECT * (rim * 0.14 * (0.35 + 0.65 * hNorm));
+
+            vec3 air = computeSkyAir(rd, sunDir, uSkyZenith.rgb, uSkyHorizon.rgb);
+            vec3 coolMist = mix(skyAmb * 0.62, air, 0.38);
+            float valleyMist = exp(-max(vWorldP.y + 0.4, 0.0) * 0.55) * 0.22;
+            float aerial = 1.0 - exp(-max(dist - 22.0, 0.0) * uSkyZenith.w * 0.95);
+            vec3 col = max(mix(lit, coolMist, clamp(aerial * 0.52 + valleyMist, 0.0, 0.58)), vec3(0.0));
+            if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(col * uExposure)), 1.0);
+            else fragColor = vec4(col, 0.0);
+        }`, 'hills');
 
     const terrainProg = compileGLProgram(gl, `#version 300 es
         precision highp float;
@@ -1512,6 +1892,8 @@ function createWebGL2Renderer(canvas, geometry) {
         out vec4 fragColor;
         uniform vec4 uCamPosTime;
         uniform vec4 uSunDirInt;
+        uniform vec4 uSkyZenith;
+        uniform vec4 uSkyHorizon;
         uniform vec4 uGroundAmbExp;
         uniform vec4 uFogCol;
         uniform float uDirectOutput;
@@ -1528,17 +1910,23 @@ function createWebGL2Renderer(canvas, geometry) {
             float nzDet = (valueNoise((xz + vec2(0.0, 0.08)) * 12.0) - n2) * 0.65;
             vec3 n = safeNorm(vWorldN + vec3(-nxDet, 0.0, -nzDet));
             vec3 sunDir = safeNorm(uSunDirInt.xyz);
-            float ndl = 0.28 + 0.72 * clamp(dot(n, sunDir), 0.0, 1.0);
+            vec3 skyAmb = uFogCol.rgb;
+            vec3 gBounce = uGroundAmbExp.rgb;
+            float ndl = clamp(dot(n, sunDir), 0.0, 1.0);
             float cShadow = cloudShadow(xz, uCamPosTime.w);
             float sShadow = evalSunShadow(vWorldP, sunDir);
             float ao = evalContactAO(xz);
-            vec3 albedo = mix(vec3(0.010, 0.046, 0.006), vec3(0.052, 0.145, 0.018), smoothstep(0.18, 0.86, turf));
+            vec3 albedo = mix(vec3(0.012, 0.044, 0.008), vec3(0.056, 0.148, 0.020), smoothstep(0.18, 0.86, turf));
             vec3 pt = evalPointLightsShadowed(vWorldP, n, 0.42);
-            vec3 col = albedo * ndl * cShadow * sShadow * ao + pt * (0.06 + albedo * 0.42);
-            float dist = length(uCamPosTime.xyz - vWorldP);
-            float fog = smoothstep(10.5, 24.5, dist) * 0.50;
-            col = mix(col, vec3(0.15, 0.27, 0.46), fog);
-            float bloomW = clamp((pt.r + pt.g + pt.b) * 0.02, 0.0, 0.15) * (1.0 - fog);
+            vec3 directL = SUN_DIRECT * (ndl * cShadow * sShadow * 0.48);
+            vec3 ambL = skyAmb * ((0.22 + 0.34 * clamp(n.y, 0.0, 1.0)) * ao) + gBounce * (0.14 * ao);
+            vec3 col = albedo * (directL + ambL) + pt * (0.06 + albedo * 0.45);
+            vec3 toPt = vWorldP - uCamPosTime.xyz;
+            float dist = length(toPt);
+            float fog = smoothstep(9.0, 26.0, dist) * 0.56;
+            vec3 air = computeSkyAir(toPt / max(dist, 1e-4), sunDir, uSkyZenith.rgb, uSkyHorizon.rgb);
+            col = max(mix(col, air, fog), vec3(0.0));
+            float bloomW = clamp((pt.r + pt.g + pt.b) * 0.022, 0.0, 0.16) * (1.0 - fog);
             if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(col * uGroundAmbExp.w)), 1.0);
             else fragColor = vec4(col, bloomW);
         }`, 'terrain');
@@ -1550,6 +1938,9 @@ function createWebGL2Renderer(canvas, geometry) {
         uniform mat4 uVP;
         uniform vec4 uCamPosTime;
         uniform vec4 uSunDirInt;
+        uniform vec4 uSkyZenith;
+        uniform vec4 uSkyHorizon;
+        uniform vec4 uFogCol;
         uniform vec4 uCursorRad;
         uniform float uWind;
         uniform sampler2D uBendTex;
@@ -1558,6 +1949,7 @@ function createWebGL2Renderer(canvas, geometry) {
         out vec2 vKindFog;
         out vec2 vPhaseBloom;
         out vec3 vPtGlow;
+        out vec3 vAirCol;
         ${GLSL_COMMON}
         ${GLSL_POINT_LIGHTS}
         void main() {
@@ -1570,17 +1962,19 @@ function createWebGL2Renderer(canvas, geometry) {
             vec3 camP = uCamPosTime.xyz;
             vec3 toCam = camP - tuftBase;
             float dist = length(toCam);
-            if (dist > 25.0) {
+            if (dist > 26.0) {
                 gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-                vColor = vec3(0.0); vUv = vec2(0.0); vKindFog = vec2(-1.0, 1.0); vPhaseBloom = vec2(0.0); vPtGlow = vec3(0.0);
+                vColor = vec3(0.0); vUv = vec2(0.0); vKindFog = vec2(-1.0, 1.0); vPhaseBloom = vec2(0.0); vPtGlow = vec3(0.0); vAirCol = vec3(0.0);
                 return;
             }
             float t = uCamPosTime.w;
             vec3 sunDir = safeNorm(uSunDirInt.xyz);
+            vec3 skyAmb = uFogCol.rgb;
             vec3 camFwd = safeNorm(toCam);
+            vec3 air = computeSkyAir(-camFwd, sunDir, uSkyZenith.rgb, uSkyHorizon.rgb);
             vec3 camRight = safeNorm(cross(vec3(0.0, 1.0, 0.0), safeNorm(vec3(toCam.x, 0.0, toCam.z))));
             vec3 camUp = safeNorm(cross(camRight, camFwd));
-            float fog = smoothstep(10.5, 24.5, dist) * 0.46;
+            float fog = smoothstep(9.5, 25.5, dist) * 0.50;
 
             vec2 bUv = clamp(vec2((tuftBase.x - BEND_X_MIN) / BEND_X_SPAN, (tuftBase.z - BEND_Z_MIN) / BEND_Z_SPAN), 0.0, 1.0);
             vec4 bSample = textureLod(uBendTex, bUv, 0.0);
@@ -1650,28 +2044,36 @@ function createWebGL2Renderer(canvas, geometry) {
                 vec3 sideDir = safeNorm(mix(vec3(cos(yaw), 0.0, sin(yaw)), camRight, 0.45));
                 vec3 wp = baseP + sideDir * (sideSign * baseHw * wFac * sc * distW) + vec3(bendDir.x * horiz, vert, bendDir.y * horiz);
 
-                vec3 bentN = safeNorm(mix(vec3(bendDir.x * sin(segAng), max(0.22, cos(segAng)), bendDir.y * sin(segAng)), vec3(0.0, 1.0, 0.0), 0.48));
+                vec3 bentN = safeNorm(mix(vec3(bendDir.x * sin(segAng), max(0.22, cos(segAng)), bendDir.y * sin(segAng)), vec3(0.0, 1.0, 0.0), 0.45));
                 float sv = 0.72 + 0.42 * sin(phase * 3.0);
-                vec3 bCol = mix(vec3(0.010, 0.044, 0.005), vec3(0.118, 0.278, 0.032) * sv, pow(max(s, 1e-5), 0.82));
-                bCol += vec3(0.15, 0.24, 0.03) * (gustWave * s * 0.50);
-                bCol += vec3(0.06, 0.11, 0.02) * (crush * (0.35 + 0.65 * s));
-                float sLit = 0.40 + 0.60 * clamp(dot(bentN, sunDir), 0.0, 1.0);
-                float backSun = pow(max(clamp(dot(-camFwd, sunDir), 0.0, 1.0), 1e-5), 3.0) * s * 0.24;
+                vec3 bCol = mix(vec3(0.008, 0.038, 0.006), vec3(0.115, 0.265, 0.028) * sv, pow(max(s, 1e-5), 0.85));
+                bCol += vec3(0.13, 0.20, 0.025) * (gustWave * s * 0.42);
+                bCol += vec3(0.06, 0.10, 0.02) * (crush * (0.35 + 0.65 * s));
+
+                float ndl = clamp(dot(bentN, sunDir), 0.0, 1.0);
+                float sunWrap = 0.18 + 0.82 * ndl;
+                float backSun = pow(max(clamp(dot(-camFwd, sunDir), 0.0, 1.0), 1e-5), 3.0) * (0.25 + 0.75 * s) * sShadow * cShadow;
+                float sheen = pow(max(clamp(dot(bentN, safeNorm(sunDir + camFwd)), 0.0, 1.0), 1e-5), 14.0) * s * sShadow * cShadow;
                 vec3 pt = evalPointLightsShadowed(wp, bentN, 0.66);
-                vColor = bCol * sLit * cShadow * sShadow * mix(ao, 1.0, s * 0.42)
-                    + vec3(0.36, 0.54, 0.08) * backSun * cShadow * sShadow
-                    + pt * (0.14 + 0.22 * s);
+
+                vec3 keyL = SUN_DIRECT * (sunWrap * cShadow * sShadow * 0.44);
+                vec3 ambL = skyAmb * ((0.20 + 0.34 * s) * mix(ao, 1.0, s * 0.35));
+                vColor = bCol * (keyL + ambL)
+                    + vec3(0.32, 0.44, 0.06) * SUN_DIRECT * (backSun * 0.36)
+                    + SUN_DIRECT * (sheen * 0.08)
+                    + pt * (0.14 + 0.24 * s);
                 vUv = vec2(0.0, s);
                 vKindFog = vec2(0.0, fog);
                 vPhaseBloom = vec2(phase, clamp((pt.r + pt.g + pt.b) * 0.030 * s, 0.0, 0.18));
                 vPtGlow = pt;
+                vAirCol = air;
                 gl_Position = clipZoToGl(uVP * vec4(wp, 1.0));
                 return;
             }
 
             if (vid >= 12) {
                 gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-                vColor = vec3(0.0); vUv = vec2(0.0); vKindFog = vec2(-1.0, 1.0); vPhaseBloom = vec2(0.0); vPtGlow = vec3(0.0);
+                vColor = vec3(0.0); vUv = vec2(0.0); vKindFog = vec2(-1.0, 1.0); vPhaseBloom = vec2(0.0); vPtGlow = vec3(0.0); vAirCol = air;
                 return;
             }
             float sway = ((0.035 + gustWave * 0.22) + sin(t * 2.2 + basePhase) * 0.045) * uWind;
@@ -1682,16 +2084,19 @@ function createWebGL2Renderer(canvas, geometry) {
             float headLen = 0.30 * sc;
             vec3 headP = tuftBase + vec3(bDir.x * headLen * sin(ang), max(0.025, headLen * cos(ang)), bDir.y * headLen * sin(ang));
             vec3 pt = evalPointLightsShadowed(headP, vec3(0.0, 1.0, 0.0), 0.78);
+            float fTrans = pow(max(clamp(dot(-camFwd, sunDir), 0.0, 1.0), 1e-5), 2.5) * 0.24 * cShadow * sShadow;
             if (vid >= 6) {
                 int svIdx = vid - 6;
                 float cx = (svIdx == 0 || svIdx == 2 || svIdx == 5) ? -1.0 : 1.0;
                 float cy = (svIdx == 2 || svIdx == 4 || svIdx == 5) ? 1.0 : 0.0;
                 vec3 wp = mix(tuftBase, headP, cy) + camRight * (cx * 0.008 * sc);
-                vColor = mix(vec3(0.018, 0.068, 0.010), vec3(0.075, 0.195, 0.025), cy) * cShadow * sShadow * ao + pt * 0.10;
+                vec3 stemAlbedo = mix(vec3(0.016, 0.062, 0.010), vec3(0.072, 0.185, 0.024), cy);
+                vColor = stemAlbedo * (SUN_DIRECT * (0.34 * cShadow * sShadow) + skyAmb * (0.28 * ao)) + pt * 0.10;
                 vUv = vec2(0.0, cy);
                 vKindFog = vec2(3.0, fog);
                 vPhaseBloom = vec2(basePhase, 0.0);
                 vPtGlow = pt;
+                vAirCol = air;
                 gl_Position = clipZoToGl(uVP * vec4(wp, 1.0));
                 return;
             }
@@ -1702,11 +2107,12 @@ function createWebGL2Renderer(canvas, geometry) {
             vec4 clip = uVP * vec4(wp, 1.0);
             clip.z -= 0.00025 * clip.w;
             gl_Position = clipZoToGl(clip);
-            vColor = vec3(cShadow * sShadow);
+            vColor = SUN_DIRECT * (0.30 * cShadow * sShadow + fTrans * 0.42) + skyAmb * 0.42;
             vUv = quv;
             vKindFog = vec2(kind, fog);
             vPhaseBloom = vec2(basePhase, clamp((pt.r + pt.g + pt.b) * 0.015, 0.0, 0.06));
             vPtGlow = pt;
+            vAirCol = air;
         }`,
         `#version 300 es
         precision highp float;
@@ -1715,6 +2121,7 @@ function createWebGL2Renderer(canvas, geometry) {
         in vec2 vKindFog;
         in vec2 vPhaseBloom;
         in vec3 vPtGlow;
+        in vec3 vAirCol;
         uniform vec4 uFogCol;
         uniform float uDirectOutput;
         uniform float uExposure;
@@ -1724,7 +2131,7 @@ function createWebGL2Renderer(canvas, geometry) {
             float kind = vKindFog.x;
             if (kind < -0.5) discard;
             float fog = vKindFog.y;
-            vec3 fogCol = vec3(0.15, 0.27, 0.46);
+            vec3 fogCol = vAirCol;
             if (kind < 0.5 || kind > 2.5) {
                 vec3 col = mix(vColor, fogCol, fog);
                 if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(col * uExposure)), 1.0);
@@ -1738,12 +2145,12 @@ function createWebGL2Renderer(canvas, geometry) {
             float pWave = abs(cos(ang * petals * 0.5 + phase));
             float pR = 0.42 + 0.56 * pow(max(pWave, 1e-5), 0.72);
             if (r > pR) discard;
-            float cShadow = vColor.x;
-            vec3 pBase = kind > 1.5 ? vec3(0.90, 0.82, 0.58) : vec3(0.86, 0.89, 0.94);
-            vec3 pCol = pBase * mix(0.82, 1.02, smoothstep(0.26, 0.80, r)) * cShadow + vPtGlow * 0.14;
+            vec3 shadeRgb = vColor;
+            vec3 pBase = kind > 1.5 ? vec3(0.94, 0.82, 0.52) : vec3(0.88, 0.88, 0.90);
+            vec3 pCol = pBase * mix(0.80, 1.02, smoothstep(0.26, 0.80, r)) * shadeRgb + vPtGlow * 0.14;
             float discM = 1.0 - smoothstep(0.24, 0.34, r);
-            vec3 discCol = vec3(0.88, 0.48, 0.02) * cShadow;
-            vec3 col = mix(mix(pCol, discCol, discM), fogCol, fog * 0.42);
+            vec3 discCol = vec3(0.88, 0.48, 0.04) * shadeRgb;
+            vec3 col = mix(mix(pCol, discCol, discM), fogCol, fog * 0.48);
             if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(col * uExposure)), 1.0);
             else fragColor = vec4(col, vPhaseBloom.y * (1.0 - fog));
         }`, 'grass');
@@ -1795,6 +2202,8 @@ function createWebGL2Renderer(canvas, geometry) {
         in vec4 vVertCol;
         uniform vec4 uCamPosTime;
         uniform vec4 uSunDirInt;
+        uniform vec4 uFogCol;
+        uniform vec4 uGroundAmbExp;
         uniform vec4 uAlbedoRough;
         uniform vec4 uEmissiveMetal;
         uniform vec4 uParams;
@@ -1812,6 +2221,8 @@ function createWebGL2Renderer(canvas, geometry) {
             vec3 v = safeNorm(uCamPosTime.xyz - vWorldP);
             if (dot(n, v) < 0.0) n = -n;
             vec3 l = safeNorm(uSunDirInt.xyz);
+            vec3 skyAmb = uFogCol.rgb;
+            vec3 gBounce = uGroundAmbExp.rgb;
             float ndl = clamp(dot(n, l), 0.0, 1.0);
             float ndv = clamp(dot(n, v), 0.0, 1.0);
             float oneM = max(1.0 - ndv, 1e-5);
@@ -1827,7 +2238,7 @@ function createWebGL2Renderer(canvas, geometry) {
                 return;
             }
             if (matId > 1.5 && matId < 2.5) {
-                vec3 cCol = vec3(0.95, 0.97, 1.0);
+                vec3 cCol = vec3(0.96, 0.96, 0.98);
                 if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(cCol * uExposure)), 1.0);
                 else fragColor = vec4(cCol, 0.08);
                 return;
@@ -1835,20 +2246,25 @@ function createWebGL2Renderer(canvas, geometry) {
 
             bool isAccent = matId > 2.5;
             vec3 tint = isAccent ? mix(linAlbedo, vec3(0.94, 0.96, 0.98), 0.42) : linAlbedo;
-            float wrapDiff = 0.36 + 0.64 * ndl;
+            float wrapDiff = 0.24 + 0.76 * ndl;
             float fresnel = pow(oneM, 2.2);
+            float sunRim = pow(oneM, 2.8) * smoothstep(-0.15, 0.80, dot(n, l) + 0.30);
             float innerCore = pow(max(ndv, 1e-5), 1.35);
-            float meadowBounce = clamp(-n.y, 0.0, 1.0) * 0.06;
-            vec3 bodyCol = tint * (0.58 * wrapDiff * vShade + 0.34 * innerCore) + vec3(0.06, 0.16, 0.03) * meadowBounce;
+            float spec = pow(max(clamp(dot(n, safeNorm(l + v)), 0.0, 1.0), 1e-5), 24.0) * 0.14;
+            vec3 skyFill = skyAmb * ((0.45 + 0.55 * clamp(n.y, 0.0, 1.0)) * 0.38);
+            vec3 meadowBounce = gBounce * (clamp(-n.y, 0.0, 1.0) * 0.34);
+            vec3 keyL = SUN_DIRECT * (wrapDiff * 0.34 * vShade);
+            vec3 bodyCol = tint * (keyL + skyFill + meadowBounce + vec3(0.26) * innerCore)
+                + SUN_DIRECT * (sunRim * 0.30 + spec);
             vec3 glowCol = linEmissive * (0.14 + fresnel * 1.15) + (isAccent ? tint * 0.18 : vec3(0.0));
             vec3 creatureCol = bodyCol + glowCol + evalPointLightsShadowed(vWorldP, n, 0.35) * tint * 0.04;
             float bw = clamp(0.18 + fresnel * 0.78 + (isAccent ? 0.14 : 0.0), 0.0, 1.0);
 
             if (cloudMorph > 0.001) {
-                vec3 puffTop = vec3(1.15, 1.11, 1.04);
-                vec3 puffBase = vec3(0.32, 0.42, 0.62);
-                vec3 cloudCol = mix(puffBase, puffTop, smoothstep(-0.35, 0.85, dot(n, l) * 0.65 + n.y * 0.45));
-                cloudCol += linAlbedo * (0.35 * (1.0 - cloudMorph * 0.55) + fresnel * 0.40);
+                vec3 puffTop = SUN_DIRECT * 0.44 + vec3(0.25, 0.24, 0.22);
+                vec3 puffBase = skyAmb * 0.48 + vec3(0.12, 0.16, 0.26);
+                vec3 cloudCol = mix(puffBase, puffTop, smoothstep(-0.35, 0.85, dot(n, l) * 0.68 + n.y * 0.42));
+                cloudCol += linAlbedo * (0.30 * (1.0 - cloudMorph * 0.55) + fresnel * 0.36);
                 float cm = smoothstep(0.0, 1.0, cloudMorph);
                 vec3 mixedCol = mix(creatureCol, cloudCol, cm);
                 if (uDirectOutput > 0.5) fragColor = vec4(linearToSrgb(acesFilmic(mixedCol * uExposure)), 1.0);
@@ -1957,7 +2373,7 @@ function createWebGL2Renderer(canvas, geometry) {
                 float linZ = linearizeDepth(rawZ, max(uNearFar.x, 0.05), max(uNearFar.y, 20.0));
                 float focusZ = clamp(length(uCamPos - vec3(0.0, 0.65, -0.15)), 3.2, 10.0);
                 float fgCoC = smoothstep(focusZ - 0.35, focusZ - 3.1, linZ);
-                float bgCoC = smoothstep(focusZ + 8.0, focusZ + 44.0, linZ) * 0.07;
+                float bgCoC = smoothstep(focusZ + 10.0, focusZ + 65.0, linZ) * 0.06;
                 float coc = max(fgCoC, bgCoC) * (1.0 - eyeMask);
                 if (coc > 0.02) {
                     float rad = coc * 2.2;
@@ -1993,11 +2409,11 @@ function createWebGL2Renderer(canvas, geometry) {
         return out;
     };
 
-    const skyU = cacheLocs(skyProg, ['uInvVP', 'uCamPosTime', 'uSunDirInt', 'uSkyZenith', 'uSkyHorizon', 'uCloudPull', 'uDirectOutput', 'uExposure']);
-    const hillsU = cacheLocs(hillsProg, ['uVP', 'uFogCol', 'uDirectOutput', 'uExposure']);
-    const terrainU = cacheLocs(terrainProg, ['uVP', 'uCamPosTime', 'uSunDirInt', 'uGroundAmbExp', 'uFogCol', 'uDirectOutput', 'uLightCount', 'uLightPosRad', 'uLightColInt']);
-    const grassU = cacheLocs(grassProg, ['uVP', 'uCamPosTime', 'uSunDirInt', 'uCursorRad', 'uWind', 'uBendTex', 'uFogCol', 'uDirectOutput', 'uExposure', 'uLightCount', 'uLightPosRad', 'uLightColInt']);
-    const charU = cacheLocs(charProg, ['uVP', 'uModel', 'uTime', 'uCamPosTime', 'uSunDirInt', 'uAlbedoRough', 'uEmissiveMetal', 'uParams', 'uDirectOutput', 'uExposure', 'uLightCount', 'uLightPosRad', 'uLightColInt']);
+    const skyU = cacheLocs(skyProg, ['uInvVP', 'uCamPosTime', 'uSunDirInt', 'uSkyZenith', 'uSkyHorizon', 'uFogCol', 'uCloudPull', 'uCloudCells', 'uCloudBake', 'uDirectOutput', 'uExposure']);
+    const hillsU = cacheLocs(hillsProg, ['uVP', 'uCamPosTime', 'uSunDirInt', 'uSkyZenith', 'uSkyHorizon', 'uFogCol', 'uDirectOutput', 'uExposure']);
+    const terrainU = cacheLocs(terrainProg, ['uVP', 'uCamPosTime', 'uSunDirInt', 'uSkyZenith', 'uSkyHorizon', 'uGroundAmbExp', 'uFogCol', 'uDirectOutput', 'uLightCount', 'uLightPosRad', 'uLightColInt']);
+    const grassU = cacheLocs(grassProg, ['uVP', 'uCamPosTime', 'uSunDirInt', 'uSkyZenith', 'uSkyHorizon', 'uCursorRad', 'uWind', 'uBendTex', 'uFogCol', 'uDirectOutput', 'uExposure', 'uLightCount', 'uLightPosRad', 'uLightColInt']);
+    const charU = cacheLocs(charProg, ['uVP', 'uModel', 'uTime', 'uCamPosTime', 'uSunDirInt', 'uFogCol', 'uGroundAmbExp', 'uAlbedoRough', 'uEmissiveMetal', 'uParams', 'uDirectOutput', 'uExposure', 'uLightCount', 'uLightPosRad', 'uLightColInt']);
     const haloU = cacheLocs(haloProg, ['uVP', 'uCamPosTime', 'uPosRad', 'uColInt']);
     const extractU = cacheLocs(extractProg, ['uSrc']);
     const blurU = cacheLocs(blurProg, ['uSrc', 'uStep']);
@@ -2010,6 +2426,33 @@ function createWebGL2Renderer(canvas, geometry) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    const cloudVolsGL = getCloudVolumes();
+    const cnGL = cloudVolsGL.cells.size;
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    const cloudCellsGLTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, cloudCellsGLTex);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, cnGL, cnGL, cnGL, 0, gl.RGBA, gl.UNSIGNED_BYTE, cloudVolsGL.cells.data);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.REPEAT);
+
+    const cloudBakeGLTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, cloudBakeGLTex);
+    for (let lv = 0; lv < cloudVolsGL.bakeMips.length; lv++) {
+        const m = cloudVolsGL.bakeMips[lv];
+        gl.texImage3D(gl.TEXTURE_3D, lv, gl.RGBA8, m.w, m.h, m.d, 0, gl.RGBA, gl.UNSIGNED_BYTE, m.data);
+    }
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_BASE_LEVEL, 0);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAX_LEVEL, cloudVolsGL.bakeMips.length - 1);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_3D, null);
 
     // Geometry VAOs
     const meshVao = gl.createVertexArray();
@@ -2220,6 +2663,10 @@ function createWebGL2Renderer(canvas, geometry) {
             } else if (dc.pipelineKind === PIPE_DISTANT_HILLS) {
                 gl.useProgram(hillsProg);
                 gl.uniformMatrix4fv(hillsU.uVP, false, vp);
+                gl.uniform4fv(hillsU.uCamPosTime, camPosTime);
+                gl.uniform4fv(hillsU.uSunDirInt, sunDirInt);
+                gl.uniform4fv(hillsU.uSkyZenith, skyZenith);
+                gl.uniform4fv(hillsU.uSkyHorizon, skyHorizon);
                 gl.uniform4fv(hillsU.uFogCol, fogCol);
                 gl.uniform1f(hillsU.uDirectOutput, directOut);
                 gl.uniform1f(hillsU.uExposure, exposure);
@@ -2230,6 +2677,8 @@ function createWebGL2Renderer(canvas, geometry) {
                 gl.uniformMatrix4fv(terrainU.uVP, false, vp);
                 gl.uniform4fv(terrainU.uCamPosTime, camPosTime);
                 gl.uniform4fv(terrainU.uSunDirInt, sunDirInt);
+                gl.uniform4fv(terrainU.uSkyZenith, skyZenith);
+                gl.uniform4fv(terrainU.uSkyHorizon, skyHorizon);
                 gl.uniform4fv(terrainU.uGroundAmbExp, groundAmbExp);
                 gl.uniform4fv(terrainU.uFogCol, fogCol);
                 gl.uniform1f(terrainU.uDirectOutput, directOut);
@@ -2241,6 +2690,8 @@ function createWebGL2Renderer(canvas, geometry) {
                 gl.uniformMatrix4fv(grassU.uVP, false, vp);
                 gl.uniform4fv(grassU.uCamPosTime, camPosTime);
                 gl.uniform4fv(grassU.uSunDirInt, sunDirInt);
+                gl.uniform4fv(grassU.uSkyZenith, skyZenith);
+                gl.uniform4fv(grassU.uSkyHorizon, skyHorizon);
                 gl.uniform4fv(grassU.uCursorRad, cursorRad);
                 gl.uniform1f(grassU.uWind, wind);
                 gl.activeTexture(gl.TEXTURE4);
@@ -2263,6 +2714,8 @@ function createWebGL2Renderer(canvas, geometry) {
                 gl.uniform4fv(charU.uParams, frame.meshInstances.subarray(mOff + 24, mOff + 28));
                 gl.uniform4fv(charU.uCamPosTime, camPosTime);
                 gl.uniform4fv(charU.uSunDirInt, sunDirInt);
+                gl.uniform4fv(charU.uFogCol, fogCol);
+                gl.uniform4fv(charU.uGroundAmbExp, groundAmbExp);
                 gl.uniform1f(charU.uDirectOutput, directOut);
                 gl.uniform1f(charU.uExposure, exposure);
                 uploadLights(charU, lc);
@@ -2280,7 +2733,14 @@ function createWebGL2Renderer(canvas, geometry) {
             gl.uniform4fv(skyU.uSunDirInt, sunDirInt);
             gl.uniform4fv(skyU.uSkyZenith, skyZenith);
             gl.uniform4fv(skyU.uSkyHorizon, skyHorizon);
+            gl.uniform4fv(skyU.uFogCol, fogCol);
             gl.uniform4fv(skyU.uCloudPull, cloudPull);
+            gl.activeTexture(gl.TEXTURE5);
+            gl.bindTexture(gl.TEXTURE_3D, cloudCellsGLTex);
+            gl.uniform1i(skyU.uCloudCells, 5);
+            gl.activeTexture(gl.TEXTURE6);
+            gl.bindTexture(gl.TEXTURE_3D, cloudBakeGLTex);
+            gl.uniform1i(skyU.uCloudBake, 6);
             gl.uniform1f(skyU.uDirectOutput, directOut);
             gl.uniform1f(skyU.uExposure, exposure);
             gl.bindVertexArray(emptyVao);
@@ -2383,6 +2843,8 @@ function createWebGL2Renderer(canvas, geometry) {
         freeTarget(dofA);
         freeTarget(dofB);
         gl.deleteTexture(bendGLTex);
+        gl.deleteTexture(cloudCellsGLTex);
+        gl.deleteTexture(cloudBakeGLTex);
         gl.deleteBuffer(vb);
         gl.deleteBuffer(ib);
         gl.deleteBuffer(grassBuf);
