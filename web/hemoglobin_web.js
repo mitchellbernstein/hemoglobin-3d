@@ -406,6 +406,14 @@ class HemoglobinWasm {
 // Primary Renderer: WebGPU
 // ============================================================================
 
+function isMobileViewport() {
+    if (typeof window === 'undefined') return false;
+    const w = window.innerWidth || 1280;
+    const h = window.innerHeight || 720;
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    return w <= 720 || (coarse && Math.min(w, h) <= 900);
+}
+
 const CLOUD_CELL_N = 48;
 const CLOUD_BAKE_W = 96;
 const CLOUD_BAKE_H = 48;
@@ -3944,8 +3952,8 @@ function createWebGL2Renderer(canvas, geometry) {
     const blurU = cacheLocs(blurProg, ['uSrc', 'uStep']);
     const tonemapU = cacheLocs(tonemapProg, ['uHdr', 'uBloom', 'uDepth', 'uDof', 'uHasDepth', 'uNearFar', 'uTexel', 'uCamPos', 'uSunUvInfo', 'uBloomStrength', 'uBloomTint', 'uExposure']);
 
-    // Fixed 2048x2048 directional sun shadow map with hardware PCF comparison.
-    const SHADOW_DIM = 2048;
+    // Fixed directional sun shadow map (2048 desktop, 1024 mobile) with hardware PCF comparison.
+    const SHADOW_DIM = isMobileViewport() ? 1024 : 2048;
     const shadowGLTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, shadowGLTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, SHADOW_DIM, SHADOW_DIM, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
@@ -4571,6 +4579,915 @@ function createWebGL2Renderer(canvas, geometry) {
 }
 
 // ============================================================================
+// Fallback Renderer: Canvas 2D (for WebGL-disabled WebViews / restricted devices)
+// ============================================================================
+
+const C2D_CLOUD_SPECS = [
+    [-46.0, 17.5, -70.0, 12.8, 5.9, 8.2, 0.4],
+    [ 48.0, 16.8, -68.0, 12.2, 5.6, 7.8, 1.3],
+    [-24.5, 16.0, -62.0, 12.6, 6.0, 8.4, 2.2],
+    [ 27.5, 15.6, -60.0, 12.2, 5.8, 8.2, 3.4],
+    [  0.8, 11.6, -46.0,  9.2, 4.5, 6.0, 4.6],
+    [  4.0, 17.2,  60.0, 13.5, 6.2, 8.8, 5.5],
+    [-22.0, 24.5, -26.0, 10.0, 4.2, 7.0, 6.3],
+    [ 24.0, 25.5, -20.0,  9.8, 4.0, 6.8, 7.2],
+    [ -1.5, 28.0,   8.0, 12.0, 4.6, 8.2, 8.1],
+];
+
+const C2D_TREE_SPECS = [
+    [-15.5, -13.0, 5.2, 0, 0.4, 0.25], [-18.4, -16.2, 6.4, 1, 1.1, 0.62], [-14.8, -19.5, 4.4, 1, 1.9, 0.40],
+    [-22.0, -11.5, 5.8, 0, 2.4, 0.80], [-25.5, -18.5, 7.2, 1, 3.0, 0.30], [-29.0, -23.0, 6.0, 0, 3.7, 0.55],
+    [-20.2, -27.5, 6.8, 1, 4.2, 0.72], [-16.8, -31.0, 5.6, 0, 4.9, 0.18], [-24.5, -35.5, 7.6, 1, 5.4, 0.48],
+    [-32.5, -31.5, 8.2, 1, 6.0, 0.85], [-35.5, -14.0, 6.6, 0, 0.8, 0.38], [-38.0, -25.0, 8.4, 1, 1.5, 0.66],
+    [-21.0,   2.5, 5.4, 0, 2.2, 0.44], [-27.0,   7.0, 6.2, 1, 2.9, 0.76],
+    [ 15.8, -12.5, 5.5, 0, 0.7, 0.58], [ 19.2, -15.8, 6.8, 1, 1.4, 0.28], [ 14.5, -21.0, 4.8, 0, 2.1, 0.74],
+    [ 23.0, -10.0, 6.1, 1, 2.8, 0.42], [ 26.8, -19.5, 7.0, 0, 3.3, 0.68], [ 30.2, -24.5, 7.8, 1, 4.0, 0.22],
+    [ 19.5, -29.0, 6.4, 1, 4.6, 0.52], [ 17.0, -34.0, 5.8, 0, 5.1, 0.84], [ 25.5, -37.0, 7.4, 1, 5.7, 0.34],
+    [ 34.0, -33.0, 8.6, 1, 6.2, 0.60], [ 36.5, -13.5, 6.9, 0, 1.0, 0.78], [ 40.0, -26.0, 8.0, 1, 1.8, 0.46],
+    [ 22.0,   4.0, 5.6, 0, 2.5, 0.36], [ 28.5,   8.5, 6.6, 1, 3.2, 0.64],
+    [-42.0, -41.0, 9.2, 1, 0.9, 0.20], [-30.0, -46.0, 8.4, 0, 1.7, 0.50], [-48.5, -28.0, 9.6, 1, 2.6, 0.72],
+    [ 43.0, -42.5, 9.0, 1, 3.5, 0.30], [ 31.5, -47.0, 8.6, 0, 4.3, 0.80], [ 49.0, -29.5, 9.8, 1, 5.2, 0.44],
+    [-22.0,  24.0, 6.4, 0, 0.6, 0.38], [-16.5,  32.0, 7.2, 1, 1.6, 0.68], [ -2.5,  36.0, 6.8, 0, 2.7, 0.24],
+    [ 15.0,  29.5, 7.4, 1, 3.8, 0.56], [ 24.5,  22.5, 6.2, 0, 4.8, 0.82], [  8.5,  41.0, 7.8, 1, 5.9, 0.48],
+];
+
+const C2D_PUFF_OFFSETS = [
+    [-0.58, -0.08, 0.46], [ 0.56, -0.10, 0.44], [-0.30,  0.14, 0.50], [ 0.28,  0.12, 0.48],
+    [ 0.00,  0.24, 0.54], [-0.14, -0.14, 0.42], [ 0.16, -0.14, 0.42], [ 0.02,  0.04, 0.52],
+];
+
+function createCanvas2DRenderer(canvas, geometry) {
+    let ctx = null;
+    try {
+        ctx = canvas.getContext('2d', { alpha: false });
+    } catch {
+        ctx = null;
+    }
+    if (!ctx) {
+        try {
+            ctx = canvas.getContext('2d');
+        } catch {
+            ctx = null;
+        }
+    }
+    if (!ctx) return null;
+
+    const verts = geometry && geometry.vertices ? geometry.vertices : new Float32Array(0);
+    const vCount = (verts.length / 12) | 0;
+
+    // Pre-extract 3 radial mountain ridge bands (foothills, mid-range, far peaks).
+    const AZ_BINS = 96;
+    const BANDS = 3;
+    const bandRanges = [
+        [44.0, 95.0],
+        [95.0, 165.0],
+        [165.0, 290.0],
+    ];
+    const ridgeBands = [];
+    for (let b = 0; b < BANDS; b++) {
+        ridgeBands.push({
+            x: new Float32Array(AZ_BINS),
+            y: new Float32Array(AZ_BINS).fill(-1e9),
+            z: new Float32Array(AZ_BINS),
+            sx: new Float32Array(AZ_BINS),
+            sy: new Float32Array(AZ_BINS),
+            vis: new Uint8Array(AZ_BINS),
+            count: new Uint16Array(AZ_BINS),
+            sumX: new Float32Array(AZ_BINS),
+            sumZ: new Float32Array(AZ_BINS),
+        });
+    }
+
+    // Pre-extract compact 32x32 ground elevation grid over [-58, 58] from terrain vertices.
+    const GRID_N = 32;
+    const GRID_HALF = 58.0;
+    const GRID_SPAN = 116.0;
+    const gridSum = new Float32Array(GRID_N * GRID_N);
+    const gridCnt = new Uint16Array(GRID_N * GRID_N);
+
+    for (let i = 0; i < vCount; i++) {
+        const o = i * 12;
+        const px = verts[o];
+        const py = verts[o + 1];
+        const pz = verts[o + 2];
+        const u = verts[o + 3];
+        const v = verts[o + 7];
+        const matId = verts[o + 11];
+        const r = Math.hypot(px, pz);
+        if (r >= 44.0 && r <= 290.0) {
+            let bi = -1;
+            if (r < bandRanges[0][1]) bi = 0;
+            else if (r < bandRanges[1][1]) bi = 1;
+            else bi = 2;
+            const ang = Math.atan2(pz, px);
+            const bin = Math.max(0, Math.min(AZ_BINS - 1, Math.floor(((ang + Math.PI) / (Math.PI * 2)) * AZ_BINS)));
+            const band = ridgeBands[bi];
+            band.sumX[bin] += px;
+            band.sumZ[bin] += pz;
+            band.count[bin] += 1;
+            if (py > band.y[bin]) band.y[bin] = py;
+        } else if (
+            matId === 0.0 &&
+            u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0 &&
+            Math.abs(px - (-GRID_HALF + u * GRID_SPAN)) < 0.08 &&
+            Math.abs(pz - (-GRID_HALF + v * GRID_SPAN)) < 0.08
+        ) {
+            const gx = Math.max(0, Math.min(GRID_N - 1, Math.floor(u * (GRID_N - 1) + 0.5)));
+            const gz = Math.max(0, Math.min(GRID_N - 1, Math.floor(v * (GRID_N - 1) + 0.5)));
+            const gi = gz * GRID_N + gx;
+            gridSum[gi] += py;
+            gridCnt[gi] += 1;
+        }
+    }
+
+    const groundGrid = new Float32Array(GRID_N * GRID_N);
+    for (let i = 0; i < GRID_N * GRID_N; i++) {
+        groundGrid[i] = gridCnt[i] > 0 ? gridSum[i] / gridCnt[i] : 0.0;
+    }
+
+    const sampleGroundY = (x, z) => {
+        const fx = Math.max(0, Math.min(GRID_N - 1.001, ((x + GRID_HALF) / GRID_SPAN) * (GRID_N - 1)));
+        const fz = Math.max(0, Math.min(GRID_N - 1.001, ((z + GRID_HALF) / GRID_SPAN) * (GRID_N - 1)));
+        const ix = fx | 0;
+        const iz = fz | 0;
+        const tx = fx - ix;
+        const tz = fz - iz;
+        const i00 = iz * GRID_N + ix;
+        const a = groundGrid[i00] + (groundGrid[i00 + 1] - groundGrid[i00]) * tx;
+        const b = groundGrid[i00 + GRID_N] + (groundGrid[i00 + GRID_N + 1] - groundGrid[i00 + GRID_N]) * tx;
+        return a + (b - a) * tz;
+    };
+
+    const defaultBandRadii = [70.0, 128.0, 215.0];
+    const defaultBandHeights = [4.5, 11.5, 18.0];
+    for (let b = 0; b < BANDS; b++) {
+        const band = ridgeBands[b];
+        for (let k = 0; k < AZ_BINS; k++) {
+            if (band.count[k] > 0) {
+                band.x[k] = band.sumX[k] / band.count[k];
+                band.z[k] = band.sumZ[k] / band.count[k];
+            } else {
+                const ang = ((k + 0.5) / AZ_BINS) * Math.PI * 2 - Math.PI;
+                band.x[k] = Math.cos(ang) * defaultBandRadii[b];
+                band.z[k] = Math.sin(ang) * defaultBandRadii[b];
+                band.y[k] = defaultBandHeights[b];
+            }
+        }
+        // Smooth empty bins from neighbors.
+        for (let k = 0; k < AZ_BINS; k++) {
+            if (band.count[k] === 0) {
+                const l = (k - 1 + AZ_BINS) % AZ_BINS;
+                const r = (k + 1) % AZ_BINS;
+                band.y[k] = 0.5 * (band.y[l] + band.y[r]);
+            }
+        }
+    }
+
+    // Match valley tree placement from the Blood scene core.
+    const trees = [];
+    for (let i = 0; i < C2D_TREE_SPECS.length; i++) {
+        const spec = C2D_TREE_SPECS[i];
+        const tx = spec[0];
+        const tz = spec[1];
+        if (Math.hypot(tx, tz) < 14.5) continue;
+        if (Math.abs(tx) < 10.5 && tz < 4.0 && tz > -46.0) continue;
+        trees.push({
+            x: tx,
+            y: sampleGroundY(tx, tz),
+            z: tz,
+            h: spec[2],
+            species: spec[3],
+            phase: spec[4],
+            hue: spec[5],
+        });
+    }
+
+    // Reusable buffers to avoid per-frame allocations.
+    const BUCKETS = 64;
+    const buckets = Array.from({ length: BUCKETS }, () => []);
+    const projTmp = { sx: 0, sy: 0, z: 0, cw: 0, ok: false };
+    const projTmp2 = { sx: 0, sy: 0, z: 0, cw: 0, ok: false };
+    const cloudOrder = [];
+    const treeOrder = [];
+    const ridgePts = [];
+    const anchorById = new Map();
+
+    let viewW = Math.max(1, canvas.width || 1);
+    let viewH = Math.max(1, canvas.height || 1);
+
+    const project = (vp, x, y, z, w, h, out) => {
+        const cx = vp[0] * x + vp[4] * y + vp[8] * z + vp[12];
+        const cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
+        const cz = vp[2] * x + vp[6] * y + vp[10] * z + vp[14];
+        const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
+        if (cw <= 0.08) {
+            out.ok = false;
+            out.cw = cw;
+            return false;
+        }
+        const invW = 1.0 / cw;
+        out.sx = (cx * invW * 0.5 + 0.5) * w;
+        out.sy = (0.5 - cy * invW * 0.5) * h;
+        out.z = cz * invW;
+        out.cw = cw;
+        out.ok = true;
+        return true;
+    };
+
+    const depthToBucket = (cw) => {
+        // Log-mapped depth from 2m (bucket 63, nearest) to 48m (bucket 0, farthest).
+        const t = Math.log(Math.max(2.0, Math.min(48.0, cw)) * 0.5) / 3.17805383;
+        return Math.max(0, Math.min(BUCKETS - 1, (BUCKETS - 1) - ((t * (BUCKETS - 1)) | 0)));
+    };
+
+    const clampByte = (v) => (v <= 0 ? 0 : v >= 255 ? 255 : v | 0);
+    const toRgb = (r, g, b) => `rgb(${clampByte(r)},${clampByte(g)},${clampByte(b)})`;
+    const toRgba = (r, g, b, a) => `rgba(${clampByte(r)},${clampByte(g)},${clampByte(b)},${a.toFixed(3)})`;
+
+    const drawCloudPuff = (x, y, rx, ry, topR, topG, topB, botR, botG, botB, alpha) => {
+        if (rx < 1 || ry < 1) return;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(1.0, ry / Math.max(rx, 0.5));
+        const g = ctx.createRadialGradient(-rx * 0.10, -rx * 0.22, rx * 0.05, 0, 0, rx);
+        g.addColorStop(0.0, toRgba(topR, topG, topB, alpha));
+        g.addColorStop(0.45, toRgba(topR * 0.85 + botR * 0.15, topG * 0.85 + botG * 0.15, topB * 0.85 + botB * 0.15, alpha * 0.82));
+        g.addColorStop(0.75, toRgba(botR, botG, botB, alpha * 0.34));
+        g.addColorStop(1.0, toRgba(botR, botG, botB, 0.0));
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+    };
+
+    const drawCompanion = (item, timeSec) => {
+        const { sx, sy, rx, ry, arch, r, g, b, er, eg, eb, cloudMorph, talk, entityId, gSx, gSy, gRx, gRy } = item;
+        const bodyH = ry * 0.92;
+        const bodyW = rx * 0.56;
+        const cx = sx;
+        const cy = sy - bodyH * 0.52;
+        const visAlpha = Math.max(0.18, 1.0 - Math.max(0, cloudMorph - 0.32) * 0.95);
+
+        // Ground contact shadow + additive bioluminescent glow pool
+        const shadowRx = Math.max(6, gRx * 0.62);
+        const shadowRy = Math.max(2.5, gRy * 0.24);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const poolR = Math.max(shadowRx * 3.1, 20);
+        const poolG = ctx.createRadialGradient(gSx, gSy, 0, gSx, gSy, poolR);
+        const glowBoost = 0.26 + talk * 0.14;
+        poolG.addColorStop(0.0, toRgba(er * 255, eg * 255, eb * 255, glowBoost));
+        poolG.addColorStop(0.45, toRgba(r * 255, g * 255, b * 255, glowBoost * 0.36));
+        poolG.addColorStop(1.0, toRgba(r * 255, g * 255, b * 255, 0.0));
+        ctx.fillStyle = poolG;
+        ctx.beginPath();
+        ctx.ellipse(gSx, gSy, poolR, Math.max(8, poolR * 0.34), 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        const shG = ctx.createRadialGradient(gSx, gSy + 1, 0, gSx, gSy + 1, shadowRx);
+        shG.addColorStop(0.0, 'rgba(14, 30, 12, 0.44)');
+        shG.addColorStop(0.65, 'rgba(18, 38, 14, 0.18)');
+        shG.addColorStop(1.0, 'rgba(18, 38, 14, 0.0)');
+        ctx.fillStyle = shG;
+        ctx.beginPath();
+        ctx.ellipse(gSx, gSy + 1, shadowRx, shadowRy, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Outer soft aura halo behind companion
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const auraR = Math.max(bodyW, bodyH * 0.65) * (1.85 + talk * 0.22);
+        const auraG = ctx.createRadialGradient(cx, cy, auraR * 0.12, cx, cy, auraR);
+        auraG.addColorStop(0.0, toRgba(er * 255, eg * 255, eb * 255, 0.32 * visAlpha));
+        auraG.addColorStop(0.55, toRgba(r * 255, g * 255, b * 255, 0.12 * visAlpha));
+        auraG.addColorStop(1.0, toRgba(r * 255, g * 255, b * 255, 0.0));
+        ctx.fillStyle = auraG;
+        ctx.beginPath();
+        ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        // Rich velvety subsurface body gradient
+        const baseR = r * 255;
+        const baseG = g * 255;
+        const baseB = b * 255;
+        const hiR = Math.min(255, baseR * 0.7 + 128);
+        const hiG = Math.min(255, baseG * 0.7 + 128);
+        const hiB = Math.min(255, baseB * 0.7 + 128);
+        const loR = Math.max(12, baseR * 0.56);
+        const loG = Math.max(12, baseG * 0.56);
+        const loB = Math.max(12, baseB * 0.60);
+
+        const bodyGrad = ctx.createRadialGradient(
+            cx + bodyW * 0.22, cy - bodyH * 0.26, bodyW * 0.08,
+            cx, cy + bodyH * 0.04, Math.max(bodyW, bodyH * 0.65) * 1.15
+        );
+        bodyGrad.addColorStop(0.0, toRgb(hiR, hiG, hiB));
+        bodyGrad.addColorStop(0.36, toRgb(Math.min(255, baseR * 1.08), Math.min(255, baseG * 1.08), Math.min(255, baseB * 1.08)));
+        bodyGrad.addColorStop(0.78, toRgb(baseR, baseG, baseB));
+        bodyGrad.addColorStop(1.0, toRgb(loR, loG, loB));
+
+        ctx.save();
+        ctx.globalAlpha = visAlpha;
+        ctx.fillStyle = bodyGrad;
+
+        // Archetype silhouette: 0=Bear, 1=Sprout, 2=Droplet, 3=Bunny, 4=Puff
+        const traceRoundRect = (x0, y0, rw, rh, rad) => {
+            const rr = Math.min(rad, rw * 0.5, rh * 0.5);
+            ctx.beginPath();
+            ctx.moveTo(x0 + rr, y0);
+            ctx.lineTo(x0 + rw - rr, y0);
+            ctx.quadraticCurveTo(x0 + rw, y0, x0 + rw, y0 + rr);
+            ctx.lineTo(x0 + rw, y0 + rh - rr);
+            ctx.quadraticCurveTo(x0 + rw, y0 + rh, x0 + rw - rr, y0 + rh);
+            ctx.lineTo(x0 + rr, y0 + rh);
+            ctx.quadraticCurveTo(x0, y0 + rh, x0, y0 + rh - rr);
+            ctx.lineTo(x0, y0 + rr);
+            ctx.quadraticCurveTo(x0, y0, x0 + rr, y0);
+            ctx.closePath();
+        };
+
+        if (arch === 0) {
+            // Bear: rounded top ears + squircle torso
+            ctx.beginPath();
+            ctx.arc(cx - bodyW * 0.56, cy - bodyH * 0.36, bodyW * 0.28, 0, Math.PI * 2);
+            ctx.arc(cx + bodyW * 0.56, cy - bodyH * 0.36, bodyW * 0.28, 0, Math.PI * 2);
+            ctx.fill();
+            traceRoundRect(cx - bodyW, cy - bodyH * 0.44, bodyW * 2, bodyH * 0.96, bodyW * 0.78);
+            ctx.fill();
+        } else if (arch === 1) {
+            // Sprout: teardrop body + curved stem + twin leaves
+            ctx.beginPath();
+            ctx.moveTo(cx, cy - bodyH * 0.52);
+            ctx.bezierCurveTo(cx + bodyW * 0.95, cy - bodyH * 0.28, cx + bodyW * 1.15, cy + bodyH * 0.26, cx + bodyW * 0.65, cy + bodyH * 0.46);
+            ctx.quadraticCurveTo(cx, cy + bodyH * 0.58, cx - bodyW * 0.65, cy + bodyH * 0.46);
+            ctx.bezierCurveTo(cx - bodyW * 1.15, cy + bodyH * 0.26, cx - bodyW * 0.95, cy - bodyH * 0.28, cx, cy - bodyH * 0.52);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#2ec955';
+            ctx.lineWidth = Math.max(1.5, bodyW * 0.11);
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(cx, cy - bodyH * 0.46);
+            ctx.quadraticCurveTo(cx - bodyW * 0.06, cy - bodyH * 0.74, cx - bodyW * 0.24, cy - bodyH * 0.78);
+            ctx.stroke();
+            ctx.fillStyle = '#4ee86e';
+            ctx.save();
+            ctx.translate(cx - bodyW * 0.34, cy - bodyH * 0.76);
+            ctx.rotate(-0.42);
+            ctx.beginPath();
+            ctx.ellipse(0, 0, bodyW * 0.30, bodyW * 0.14, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+            ctx.save();
+            ctx.translate(cx + bodyW * 0.28, cy - bodyH * 0.68);
+            ctx.rotate(0.46);
+            ctx.beginPath();
+            ctx.ellipse(0, 0, bodyW * 0.28, bodyW * 0.13, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+            ctx.fillStyle = bodyGrad;
+        } else if (arch === 2) {
+            // Droplet: tall swept peak
+            ctx.beginPath();
+            ctx.moveTo(cx + bodyW * 0.12, cy - bodyH * 0.68);
+            ctx.bezierCurveTo(cx + bodyW * 0.88, cy - bodyH * 0.22, cx + bodyW * 1.12, cy + bodyH * 0.26, cx + bodyW * 0.68, cy + bodyH * 0.48);
+            ctx.quadraticCurveTo(cx, cy + bodyH * 0.58, cx - bodyW * 0.68, cy + bodyH * 0.48);
+            ctx.bezierCurveTo(cx - bodyW * 1.12, cy + bodyH * 0.24, cx - bodyW * 0.78, cy - bodyH * 0.22, cx + bodyW * 0.12, cy - bodyH * 0.68);
+            ctx.closePath();
+            ctx.fill();
+        } else if (arch === 3) {
+            // Bunny: tall tilted twin ears + plump body
+            ctx.beginPath();
+            ctx.ellipse(cx - bodyW * 0.36, cy - bodyH * 0.64, bodyW * 0.20, bodyH * 0.34, -0.20, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(cx + bodyW * 0.36, cy - bodyH * 0.64, bodyW * 0.20, bodyH * 0.34, 0.20, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(cx, cy + bodyH * 0.04, bodyW, bodyH * 0.46, 0, 0, Math.PI * 2);
+            ctx.fill();
+        } else {
+            // Puff: scalloped ears/lobes + fluffy white chest tuft
+            ctx.beginPath();
+            ctx.arc(cx - bodyW * 0.58, cy + bodyH * 0.04, bodyW * 0.54, 0, Math.PI * 2);
+            ctx.arc(cx + bodyW * 0.58, cy + bodyH * 0.04, bodyW * 0.54, 0, Math.PI * 2);
+            ctx.arc(cx - bodyW * 0.44, cy - bodyH * 0.36, bodyW * 0.30, 0, Math.PI * 2);
+            ctx.arc(cx + bodyW * 0.44, cy - bodyH * 0.36, bodyW * 0.30, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(cx, cy + bodyH * 0.02, bodyW * 0.90, bodyH * 0.44, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(255,255,255,0.90)';
+            ctx.beginPath();
+            ctx.arc(cx, cy + bodyH * 0.08, bodyW * 0.48, 0, Math.PI * 2);
+            ctx.arc(cx - bodyW * 0.34, cy + bodyH * 0.16, bodyW * 0.28, 0, Math.PI * 2);
+            ctx.arc(cx + bodyW * 0.34, cy + bodyH * 0.16, bodyW * 0.28, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        // Subtle sunlit rim crescent
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+        ctx.lineWidth = Math.max(1, bodyW * 0.06);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy + bodyH * 0.02, bodyW * 0.84, bodyH * 0.38, -0.15, -Math.PI * 0.85, -Math.PI * 0.18);
+        ctx.stroke();
+
+        // Blinking obsidian eyes + specular catchlights
+        const blinkCycle = Math.sin(timeSec * 0.85 + entityId * 1.97);
+        const blinkScale = blinkCycle > 0.985 ? 0.18 : 1.0;
+        const eyeY = cy + (arch === 2 ? bodyH * 0.08 : -bodyH * 0.02);
+        const eyeSep = bodyW * 0.30;
+        const eyeRx = Math.max(1.2, bodyW * 0.115);
+        const eyeRy = Math.max(1.0, bodyW * 0.19 * blinkScale);
+        ctx.fillStyle = '#0c0f15';
+        ctx.beginPath();
+        ctx.ellipse(cx - eyeSep, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx + eyeSep, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
+        ctx.fill();
+        if (blinkScale > 0.5 && eyeRx >= 1.5) {
+            ctx.fillStyle = '#ffffff';
+            const cr = Math.max(0.8, eyeRx * 0.36);
+            ctx.beginPath();
+            ctx.arc(cx - eyeSep + eyeRx * 0.24, eyeY - eyeRy * 0.30, cr, 0, Math.PI * 2);
+            ctx.arc(cx + eyeSep + eyeRx * 0.24, eyeY - eyeRy * 0.30, cr, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        ctx.restore();
+
+        // Cloud-to-companion morph wool overlay during cloud pulls
+        if (cloudMorph > 0.04) {
+            const mA = Math.min(0.95, cloudMorph * 0.98);
+            const pr = Math.max(bodyW, bodyH * 0.55) * (0.8 + cloudMorph * 0.55);
+            for (let k = 0; k < 5; k++) {
+                const ang = k * 1.256 + timeSec * 0.4 + entityId;
+                const ox = Math.cos(ang) * pr * 0.34 * cloudMorph;
+                const oy = Math.sin(ang) * pr * 0.24 * cloudMorph;
+                drawCloudPuff(cx + ox, cy + oy, pr * (0.68 + (k & 1) * 0.18), pr * 0.56, 255, 253, 248, 178, 196, 222, mA * 0.65);
+            }
+        }
+    };
+
+    const resize = (w, h) => {
+        const nw = Math.max(1, Math.floor(w));
+        const nh = Math.max(1, Math.floor(h));
+        if (canvas.width !== nw) canvas.width = nw;
+        if (canvas.height !== nh) canvas.height = nh;
+        viewW = nw;
+        viewH = nh;
+    };
+
+    const render = (frame) => {
+        const w = viewW;
+        const h = viewH;
+        const u = frame.uniforms;
+        const vp = u;
+        const invVp = u.subarray(16, 32);
+        const camX = u[32], camY = u[33], camZ = u[34], timeSec = u[35];
+        const sunX = u[36], sunY = u[37], sunZ = u[38];
+        const wind = u[54];
+        const cloudPullX = u[68], cloudPullY = u[69], cloudPullZ = u[70], cloudPullW = u[71];
+        const focalPx = h * 0.5 * Math.max(Math.abs(vp[5]), 0.5);
+
+        // Compute horizon screen Y from camera forward ray at far distance.
+        const fwX = invVp[8] + invVp[12];
+        const fwY = invVp[9] + invVp[13];
+        const fwZ = invVp[10] + invVp[14];
+        const fwW = Math.abs(invVp[11] + invVp[15]) > 1e-5 ? (invVp[11] + invVp[15]) : 1.0;
+        let dirX = fwX / fwW - camX;
+        let dirZ = fwZ / fwW - camZ;
+        const dirHL = Math.hypot(dirX, dirZ) || 1.0;
+        dirX /= dirHL;
+        dirZ /= dirHL;
+        const horOk = project(vp, camX + dirX * 200.0, 2.5, camZ + dirZ * 200.0, w, h, projTmp);
+        let horizonY = horOk ? projTmp.sy : h * 0.44 + (fwY / fwW - camY) * h * 0.1;
+        horizonY = Math.max(h * 0.12, Math.min(h * 0.78, horizonY));
+
+        // 1. Sky Dome + Sun Halo
+        const skyGrad = ctx.createLinearGradient(0, 0, 0, Math.max(horizonY + 48, h * 0.56));
+        skyGrad.addColorStop(0.0, '#1e4d91');
+        skyGrad.addColorStop(0.36, '#4c86c8');
+        skyGrad.addColorStop(0.74, '#9cc3ea');
+        skyGrad.addColorStop(1.0, '#dce8f2');
+        ctx.fillStyle = skyGrad;
+        ctx.fillRect(0, 0, w, h);
+
+        if (project(vp, camX + sunX * 260, camY + sunY * 260, camZ + sunZ * 260, w, h, projTmp)) {
+            const sunR = Math.max(w, h) * 0.34;
+            const sunG = ctx.createRadialGradient(projTmp.sx, projTmp.sy, 2, projTmp.sx, projTmp.sy, sunR);
+            sunG.addColorStop(0.0, 'rgba(255, 252, 236, 0.96)');
+            sunG.addColorStop(0.07, 'rgba(255, 239, 198, 0.65)');
+            sunG.addColorStop(0.28, 'rgba(255, 224, 170, 0.18)');
+            sunG.addColorStop(1.0, 'rgba(255, 220, 165, 0.0)');
+            ctx.fillStyle = sunG;
+            ctx.fillRect(0, 0, w, h);
+        }
+
+        // 2. Sculpted Layered Cumulus Clouds + Active Elastic Drag Wool Filament
+        cloudOrder.length = 0;
+        for (let i = 0; i < C2D_CLOUD_SPECS.length; i++) {
+            const s = C2D_CLOUD_SPECS[i];
+            const cx = s[0] + Math.sin(timeSec * 0.14 + s[6] * 1.7) * 0.85;
+            const cy = s[1] + Math.sin(timeSec * 0.32 + s[6]) * 0.30;
+            const cz = s[2];
+            if (project(vp, cx, cy, cz, w, h, projTmp)) {
+                const radX = s[3] * focalPx / projTmp.cw;
+                const radY = s[4] * focalPx / projTmp.cw;
+                if (projTmp.sx + radX * 1.4 >= 0 && projTmp.sx - radX * 1.4 <= w && projTmp.sy + radY * 1.6 >= 0 && projTmp.sy - radY * 1.6 <= h) {
+                    cloudOrder.push({ idx: i, wx: cx, wy: cy, wz: cz, sx: projTmp.sx, sy: projTmp.sy, cw: projTmp.cw, rx: radX, ry: radY });
+                }
+            }
+        }
+        cloudOrder.sort((a, b) => b.cw - a.cw);
+
+        for (let i = 0; i < cloudOrder.length; i++) {
+            const c = cloudOrder[i];
+            // Pass 1: cool slate-blue shadowed lower mass (broad, soft, seamless)
+            for (let p = 0; p < C2D_PUFF_OFFSETS.length; p++) {
+                const po = C2D_PUFF_OFFSETS[p];
+                const px = c.sx + po[0] * c.rx * 0.96;
+                const py = c.sy - po[1] * c.ry * 0.72 + c.ry * 0.20;
+                const prx = c.rx * po[2] * 1.18;
+                const pry = c.ry * po[2] * 0.92;
+                drawCloudPuff(px, py, prx, pry, 178, 198, 224, 146, 172, 206, 0.56);
+            }
+            // Pass 2: soft sunlit cream-white upper billows
+            for (let p = 0; p < C2D_PUFF_OFFSETS.length; p++) {
+                const po = C2D_PUFF_OFFSETS[p];
+                if (po[1] < -0.11) continue;
+                const px = c.sx + po[0] * c.rx * 0.92;
+                const py = c.sy - po[1] * c.ry * 1.04 - c.ry * 0.04;
+                const prx = c.rx * po[2] * 1.24;
+                const pry = c.ry * po[2] * 1.18;
+                drawCloudPuff(px, py, prx, pry, 255, 254, 250, 232, 240, 248, 0.86);
+            }
+        }
+
+        // Elastic cloud drag wool tether when user drags down from a cloud
+        if (cloudPullW >= 1.0 && cloudPullW < 20.0) {
+            const pullIdx = Math.floor((cloudPullW - 1.0) / 2.0) % C2D_CLOUD_SPECS.length;
+            const morph = Math.max(0.0, Math.min(1.0, (cloudPullW - 1.0) - Math.floor((cloudPullW - 1.0) / 2.0) * 2.0));
+            const s = C2D_CLOUD_SPECS[pullIdx];
+            const ax = s[0] + Math.sin(timeSec * 0.14 + s[6] * 1.7) * 0.85;
+            const ay = s[1] + Math.sin(timeSec * 0.32 + s[6]) * 0.30 - s[4] * 0.14;
+            const az = s[2] + s[5] * 0.18;
+            if (project(vp, ax, ay, az, w, h, projTmp) && project(vp, cloudPullX, cloudPullY, cloudPullZ, w, h, projTmp2)) {
+                const steps = 11;
+                const x0 = projTmp.sx, y0 = projTmp.sy;
+                const x1 = projTmp2.sx, y1 = projTmp2.sy;
+                const sag = Math.min(48, Math.hypot(x1 - x0, y1 - y0) * 0.14);
+                for (let k = 0; k <= steps; k++) {
+                    const t = k / steps;
+                    const px = x0 + (x1 - x0) * t;
+                    const py = y0 + (y1 - y0) * t + Math.sin(t * Math.PI) * sag * 0.28;
+                    const pinch = 1.0 - 0.62 * Math.sin(t * Math.PI);
+                    const rad = (10 + 18 * t * (0.4 + morph * 0.6)) * pinch + (k === 0 ? 18 : 0);
+                    drawCloudPuff(px, py, rad * 1.15, rad * 0.92, 255, 254, 250, 198, 214, 234, 0.78);
+                }
+            }
+        }
+
+        // 3. 3-Band Alpine Mountain Amphitheater (far -> mid -> foothills)
+        const bandStyles = [
+            { top: '#94b2d0', bot: '#b2c7da', ridge: 'rgba(240, 247, 255, 0.45)' },
+            { top: '#7899b2', bot: '#8dab9d', ridge: 'rgba(218, 234, 242, 0.28)' },
+            { top: '#638f5e', bot: '#5f9440', ridge: 'rgba(155, 194, 134, 0.22)' },
+        ];
+        for (let b = BANDS - 1; b >= 0; b--) {
+            const band = ridgeBands[b];
+            ridgePts.length = 0;
+            let minY = h;
+            for (let k = 0; k < AZ_BINS; k++) {
+                if (project(vp, band.x[k], band.y[k], band.z[k], w, h, projTmp)) {
+                    if (projTmp.sx > -w * 0.35 && projTmp.sx < w * 1.35) {
+                        ridgePts.push({ sx: projTmp.sx, sy: projTmp.sy });
+                        if (projTmp.sy < minY) minY = projTmp.sy;
+                    }
+                }
+            }
+            if (ridgePts.length >= 2) {
+                ridgePts.sort((a, c) => a.sx - c.sx);
+                const st = bandStyles[BANDS - 1 - b];
+                const mg = ctx.createLinearGradient(0, Math.min(minY, horizonY - 20), 0, Math.max(horizonY + 86, minY + 120));
+                mg.addColorStop(0.0, st.top);
+                mg.addColorStop(1.0, st.bot);
+                ctx.fillStyle = mg;
+                ctx.beginPath();
+                ctx.moveTo(0, h);
+                ctx.lineTo(0, ridgePts[0].sy);
+                for (let k = 0; k < ridgePts.length; k++) {
+                    ctx.lineTo(ridgePts[k].sx, ridgePts[k].sy);
+                }
+                ctx.lineTo(w, ridgePts[ridgePts.length - 1].sy);
+                ctx.lineTo(w, h);
+                ctx.closePath();
+                ctx.fill();
+
+                ctx.strokeStyle = st.ridge;
+                ctx.lineWidth = b === 2 ? 1.4 : 1.0;
+                ctx.beginPath();
+                ctx.moveTo(0, ridgePts[0].sy);
+                for (let k = 0; k < ridgePts.length; k++) {
+                    ctx.lineTo(ridgePts[k].sx, ridgePts[k].sy);
+                }
+                ctx.lineTo(w, ridgePts[ridgePts.length - 1].sy);
+                ctx.stroke();
+            }
+        }
+
+        // Soft valley horizon mist layer blending foothills into the sunlit meadow
+        const mistG = ctx.createLinearGradient(0, horizonY - 34, 0, horizonY + 46);
+        mistG.addColorStop(0.0, 'rgba(220, 234, 245, 0.0)');
+        mistG.addColorStop(0.42, 'rgba(218, 234, 238, 0.34)');
+        mistG.addColorStop(1.0, 'rgba(130, 174, 108, 0.0)');
+        ctx.fillStyle = mistG;
+        ctx.fillRect(0, horizonY - 34, w, 80);
+
+        // 4. Rolling Meadow Base + Sun-Dappled Hill Gradient (gentle curved crest, no hard horizontal seam)
+        const meadowTop = Math.max(horizonY - 4, 0);
+        const grd = ctx.createLinearGradient(0, meadowTop, 0, h);
+        grd.addColorStop(0.0, '#629546');
+        grd.addColorStop(0.18, '#548b35');
+        grd.addColorStop(0.55, '#376a24');
+        grd.addColorStop(1.0, '#1e3e15');
+        ctx.fillStyle = grd;
+        ctx.beginPath();
+        ctx.moveTo(0, h);
+        ctx.lineTo(0, meadowTop + 10);
+        ctx.quadraticCurveTo(w * 0.28, meadowTop - 10, w * 0.56, meadowTop + 4);
+        ctx.quadraticCurveTo(w * 0.84, meadowTop + 16, w, meadowTop - 2);
+        ctx.lineTo(w, h);
+        ctx.closePath();
+        ctx.fill();
+
+        // Gentle sunlit meadow contour wash
+        const dapple = ctx.createRadialGradient(w * 0.54, meadowTop + (h - meadowTop) * 0.26, 8, w * 0.54, meadowTop + (h - meadowTop) * 0.26, w * 0.72);
+        dapple.addColorStop(0.0, 'rgba(176, 222, 92, 0.24)');
+        dapple.addColorStop(0.48, 'rgba(116, 170, 58, 0.09)');
+        dapple.addColorStop(1.0, 'rgba(38, 76, 24, 0.0)');
+        ctx.fillStyle = dapple;
+        ctx.fillRect(0, meadowTop, w, h - meadowTop);
+
+        // Flanking Valley Trees (depth-sorted far -> near)
+        treeOrder.length = 0;
+        for (let i = 0; i < trees.length; i++) {
+            const tr = trees[i];
+            if (project(vp, tr.x, tr.y, tr.z, w, h, projTmp)) {
+                const pxH = tr.h * focalPx / projTmp.cw;
+                if (projTmp.sx + pxH > -20 && projTmp.sx - pxH < w + 20 && projTmp.sy > -pxH && projTmp.sy < h + pxH) {
+                    treeOrder.push({ tr, sx: projTmp.sx, sy: projTmp.sy, cw: projTmp.cw, pxH });
+                }
+            }
+        }
+        treeOrder.sort((a, b) => b.cw - a.cw);
+        for (let i = 0; i < treeOrder.length; i++) {
+            const { tr, sx, sy, cw, pxH } = treeOrder[i];
+            const haze = Math.max(0.0, Math.min(0.45, (cw - 24.0) / 72.0));
+            const sway = Math.sin(timeSec * 1.45 + tr.phase) * wind * pxH * 0.025;
+            const trunkW = Math.max(1.5, pxH * 0.07);
+            ctx.fillStyle = toRgb(88 + haze * 45, 68 + haze * 52, 52 + haze * 65);
+            ctx.fillRect(sx - trunkW * 0.5 + sway * 0.15, sy - pxH * 0.44, trunkW, pxH * 0.46);
+            if (tr.species === 0) {
+                // Broadleaf oak crown
+                const rTop = 58 + tr.hue * 32;
+                const gTop = 122 + tr.hue * 26;
+                const bTop = 44 + tr.hue * 14;
+                const cr = pxH * 0.30;
+                ctx.fillStyle = toRgb(rTop * 0.66 + 115 * haze, gTop * 0.66 + 145 * haze, bTop * 0.66 + 165 * haze);
+                ctx.beginPath();
+                ctx.arc(sx + sway * 0.55 - cr * 0.45, sy - pxH * 0.56, cr * 0.82, 0, Math.PI * 2);
+                ctx.arc(sx + sway * 0.55 + cr * 0.48, sy - pxH * 0.58, cr * 0.78, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = toRgb(rTop * (1 - haze) + 125 * haze, gTop * (1 - haze) + 158 * haze, bTop * (1 - haze) + 172 * haze);
+                ctx.beginPath();
+                ctx.arc(sx + sway * 0.85, sy - pxH * 0.72, cr * 0.94, 0, Math.PI * 2);
+                ctx.arc(sx + sway * 0.78 + cr * 0.36, sy - pxH * 0.66, cr * 0.66, 0, Math.PI * 2);
+                ctx.fill();
+            } else {
+                // Alpine conifer tiered boughs
+                const baseColR = 38 + tr.hue * 20;
+                const baseColG = 86 + tr.hue * 26;
+                const baseColB = 48 + tr.hue * 14;
+                for (let t = 0; t < 4; t++) {
+                    const f = t / 3;
+                    const yBot = sy - pxH * (0.18 + f * 0.52);
+                    const yTop = yBot - pxH * (0.34 - f * 0.04);
+                    const hw = pxH * (0.28 - f * 0.065);
+                    const sw = sway * (0.3 + f * 0.7);
+                    ctx.fillStyle = toRgb(
+                        (baseColR + f * 18) * (1 - haze) + 115 * haze,
+                        (baseColG + f * 20) * (1 - haze) + 148 * haze,
+                        (baseColB + f * 10) * (1 - haze) + 168 * haze
+                    );
+                    ctx.beginPath();
+                    ctx.moveTo(sx + sw, yTop);
+                    ctx.lineTo(sx - hw + sw * 0.35, yBot);
+                    ctx.lineTo(sx + hw + sw * 0.35, yBot);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+            }
+        }
+
+        // 5. True Depth-Interleaved Grass, Wildflowers & Glowing Companions (64 Buckets)
+        for (let b = 0; b < BUCKETS; b++) buckets[b].length = 0;
+
+        const grassArr = frame.grassInstances;
+        const gCount = frame.grassInstanceCount || 0;
+        const bend = frame.bendBytes;
+        const lights = frame.pointLights;
+        const lCount = Math.min(16, frame.pointLightCount || 0);
+        const targetGrass = 2600;
+        const gStride = gCount > targetGrass ? Math.max(1, Math.floor(gCount / targetGrass)) : 1;
+
+        for (let i = 0; i < gCount; i += gStride) {
+            const off = i * 8;
+            const gx = grassArr[off];
+            const gy = grassArr[off + 1];
+            const gz = grassArr[off + 2];
+            const sc = grassArr[off + 3];
+            const leanX = grassArr[off + 4];
+            const phase = grassArr[off + 6];
+            const kind = grassArr[off + 7];
+            if (!project(vp, gx, gy, gz, w, h, projTmp)) continue;
+            if (projTmp.sx < -24 || projTmp.sx > w + 24 || projTmp.sy < -24 || projTmp.sy > h + 40) continue;
+            if (projTmp.cw > 46.0) continue;
+
+            // Sample persistent 64x64 bend field (cursor + companion trails).
+            let bendX = 0.0, crush = 0.0;
+            if (bend && gx >= -10.5 && gx <= 10.5 && gz >= -9.5 && gz <= 8.5) {
+                const bxI = Math.max(0, Math.min(63, (((gx + 10.5) / 21.0) * 63) | 0));
+                const bzI = Math.max(0, Math.min(63, (((gz + 9.5) / 18.0) * 63) | 0));
+                const bo = (bzI * 64 + bxI) * 4;
+                bendX = (bend[bo] / 255.0) * 2.0 - 1.0;
+                crush = bend[bo + 2] / 255.0;
+            }
+            const bladeH = (kind >= 0.5 ? 0.44 : 0.48) * sc * (1.0 - crush * 0.42) * focalPx / projTmp.cw;
+            if (bladeH < 2.0) continue;
+            const sway = Math.sin(timeSec * 2.1 + gx * 0.42 + gz * 0.34 + phase) * wind * 0.24 + leanX * 0.55 + bendX * 0.85;
+            const cappedH = Math.min(bladeH, h * 0.13);
+            buckets[depthToBucket(projTmp.cw)].push({
+                t: kind >= 0.5 ? (kind > 1.5 ? 2 : 1) : 0,
+                sx: projTmp.sx,
+                sy: projTmp.sy,
+                bh: cappedH,
+                tipDx: sway * cappedH * 0.52,
+                tone: Math.sin(phase * 3.1) * 0.5 + 0.5,
+                wx: gx,
+                wy: gy,
+                wz: gz,
+            });
+        }
+
+        // Insert companions into their exact depth buckets.
+        anchorById.clear();
+        const anchors = frame.anchors || [];
+        for (let i = 0; i < anchors.length; i++) {
+            anchorById.set(anchors[i].entityId, anchors[i]);
+        }
+        const mBuf = frame.meshInstances;
+        const avTotal = Math.max(0, (frame.meshInstanceCount || 0) - 2);
+        for (let i = 0; i < avTotal; i++) {
+            const mo = (2 + i) * 28;
+            const ax = mBuf[mo + 12];
+            const ay = mBuf[mo + 13];
+            const az = mBuf[mo + 14];
+            if (!project(vp, ax, ay, az, w, h, projTmp)) continue;
+            const sxScale = Math.hypot(mBuf[mo], mBuf[mo + 1], mBuf[mo + 2]);
+            const syScale = Math.hypot(mBuf[mo + 4], mBuf[mo + 5], mBuf[mo + 6]);
+            const gy = Math.min(ay, sampleGroundY(ax, az));
+            let gSx = projTmp.sx;
+            let gSy = projTmp.sy;
+            let gCw = projTmp.cw;
+            if (project(vp, ax, gy, az, w, h, projTmp2)) {
+                gSx = projTmp2.sx;
+                gSy = projTmp2.sy;
+                gCw = projTmp2.cw;
+            }
+            const entityId = Math.round(mBuf[mo + 27]);
+            const anc = anchorById.get(entityId);
+            const rPx = sxScale * focalPx / projTmp.cw;
+            const hPx = syScale * focalPx / projTmp.cw;
+            const gPx = sxScale * focalPx / Math.max(gCw, 0.2);
+            buckets[depthToBucket(projTmp.cw)].push({
+                t: 3,
+                sx: projTmp.sx,
+                sy: projTmp.sy,
+                rx: rPx,
+                ry: hPx,
+                gSx,
+                gSy,
+                gRx: gPx,
+                gRy: gPx * 0.55,
+                arch: anc ? anc.archetype : (i % 5),
+                talk: anc ? anc.talkingWeight : 0.0,
+                entityId,
+                r: mBuf[mo + 16],
+                g: mBuf[mo + 17],
+                b: mBuf[mo + 18],
+                er: mBuf[mo + 20],
+                eg: mBuf[mo + 21],
+                eb: mBuf[mo + 22],
+                cloudMorph: mBuf[mo + 23],
+            });
+        }
+
+        // Draw all buckets back-to-front using slender pointed triangular blades.
+        const drawBlade = (bx, by, tx, ty, hw) => {
+            const mx = (bx + tx) * 0.5 - (ty - by) * 0.04;
+            const my = (by + ty) * 0.5;
+            ctx.beginPath();
+            ctx.moveTo(bx - hw, by);
+            ctx.quadraticCurveTo(mx - hw * 0.45, my, tx, ty);
+            ctx.quadraticCurveTo(mx + hw * 0.45, my, bx + hw, by);
+            ctx.closePath();
+            ctx.fill();
+        };
+        for (let b = 0; b < BUCKETS; b++) {
+            const list = buckets[b];
+            for (let k = 0; k < list.length; k++) {
+                const it = list[k];
+                if (it.t === 3) {
+                    drawCompanion(it, timeSec);
+                } else {
+                    // Subtle dynamic companion glow tinting on nearby blades.
+                    let glR = 0, glG = 0, glB = 0;
+                    for (let l = 0; l < lCount; l++) {
+                        const lo = l * 8;
+                        const dx = it.wx - lights[lo];
+                        const dz = it.wz - lights[lo + 2];
+                        const rad = lights[lo + 3];
+                        const d2 = dx * dx + dz * dz;
+                        if (d2 < rad * rad) {
+                            const fall = (1.0 - Math.sqrt(d2) / Math.max(rad, 0.1));
+                            const wgt = fall * fall * 0.48;
+                            glR += lights[lo + 4] * wgt;
+                            glG += lights[lo + 5] * wgt;
+                            glB += lights[lo + 6] * wgt;
+                        }
+                    }
+                    const tipX = it.sx + it.tipDx;
+                    const tipY = it.sy - it.bh;
+                    const hw = Math.max(0.85, Math.min(3.4, it.bh * 0.048));
+                    const tone = it.tone;
+                    ctx.fillStyle = toRgb(
+                        52 + tone * 38 + glR * 165,
+                        108 + tone * 46 + glG * 135,
+                        32 + tone * 22 + glB * 155
+                    );
+                    if (it.t === 0) {
+                        drawBlade(it.sx - hw * 1.4, it.sy, tipX - hw * 2.2, tipY + it.bh * 0.16, hw * 0.85);
+                        drawBlade(it.sx + hw * 1.4, it.sy, tipX + hw * 2.3, tipY + it.bh * 0.10, hw * 0.85);
+                        ctx.fillStyle = toRgb(
+                            68 + tone * 42 + glR * 165,
+                            130 + tone * 48 + glG * 135,
+                            40 + tone * 22 + glB * 155
+                        );
+                        drawBlade(it.sx, it.sy, tipX, tipY, hw);
+                    } else {
+                        drawBlade(it.sx, it.sy, tipX, tipY, hw * 0.72);
+                        const fr = Math.max(1.5, Math.min(4.6, it.bh * 0.145));
+                        ctx.fillStyle = it.t === 2 ? '#ffd23b' : '#fbfcf8';
+                        ctx.beginPath();
+                        ctx.arc(tipX, tipY, fr, 0, Math.PI * 2);
+                        ctx.fill();
+                        if (fr >= 2.1) {
+                            ctx.fillStyle = it.t === 2 ? '#e08b0b' : '#f2c134';
+                            ctx.beginPath();
+                            ctx.arc(tipX, tipY, fr * 0.42, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Sunlit drifting pollen motes
+        ctx.fillStyle = 'rgba(255, 250, 224, 0.52)';
+        for (let i = 0; i < 20; i++) {
+            const seed = i * 1.73 + 0.4;
+            const px = ((i * 0.053 + timeSec * (0.012 + (i % 5) * 0.003) + Math.sin(timeSec * 0.45 + seed) * 0.02) % 1.0 + 1.0) % 1.0 * w;
+            const py = (0.28 + ((i * 0.137 + Math.cos(timeSec * 0.35 + seed) * 0.04) % 0.62 + 0.62) % 0.62) * h;
+            const pr = 1.0 + (i % 3) * 0.65;
+            ctx.beginPath();
+            ctx.arc(px, py, pr, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    };
+
+    return {
+        backend: 'canvas2d',
+        label: 'Canvas 2D',
+        resize,
+        render,
+        flush: () => {},
+        destroy: () => {},
+    };
+}
+
+// ============================================================================
 // Public Entry Point
 // ============================================================================
 
@@ -4601,19 +5518,53 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         throw err;
     }
 
+    let activeCanvas = canvas;
+    const swapFreshCanvas = () => {
+        if (!activeCanvas || !activeCanvas.parentNode) return activeCanvas;
+        const fresh = activeCanvas.cloneNode(false);
+        activeCanvas.replaceWith(fresh);
+        activeCanvas = fresh;
+        return activeCanvas;
+    };
+
     const getCssSize = () => ({
-        w: Math.max(1, Math.round(canvas.clientWidth || window.innerWidth)),
-        h: Math.max(1, Math.round(canvas.clientHeight || window.innerHeight)),
+        w: Math.max(1, Math.round(activeCanvas.clientWidth || window.innerWidth)),
+        h: Math.max(1, Math.round(activeCanvas.clientHeight || window.innerHeight)),
     });
 
+    const mobileInit = isMobileViewport();
+    let currentSeed = 42n;
+    let currentGrass = mobileInit ? 12000 : 30000;
+    let currentFlowers = mobileInit ? 2000 : 4200;
+
     const cssInit = getCssSize();
-    wasm.create(cssInit.w, cssInit.h, 42n);
+    if (mobileInit) {
+        wasm.createEx(cssInit.w, cssInit.h, currentSeed, currentGrass, currentFlowers);
+    } else {
+        wasm.create(cssInit.w, cssInit.h, currentSeed);
+    }
+
+    const applyPortraitFraming = (settle = false) => {
+        const { w, h } = getCssSize();
+        if (w < h) {
+            const aspect = Math.max(w / Math.max(h, 1), 0.38);
+            const zoomOut = Math.min(88, Math.round((1.0 / aspect - 1.0) * 64));
+            if (zoomOut > 4) {
+                wasm.orbitCamera(0, 0, zoomOut);
+                if (settle) {
+                    for (let i = 0; i < 36; i++) wasm.step(0.05);
+                }
+            }
+        }
+    };
+    applyPortraitFraming(true);
+
     const geometry = wasm.readGeometry();
 
-    // Try WebGPU first, then fall back cleanly to WebGL2.
+    // Try WebGPU first, then WebGL2, then zero-WebGL Canvas 2D (swapping canvas before each fallback so a prior context cannot lock the element).
     let webgpuErr = '';
     try {
-        renderer = await createWebGPURenderer(canvas, geometry, shaderUrl);
+        renderer = await createWebGPURenderer(activeCanvas, geometry, shaderUrl);
     } catch (err) {
         webgpuErr = err?.message || String(err);
         console.warn('WebGPU initialization failed, falling back to WebGL2:', webgpuErr);
@@ -4621,34 +5572,44 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
     }
 
     if (!renderer) {
+        swapFreshCanvas();
         try {
-            renderer = createWebGL2Renderer(canvas, geometry);
+            renderer = createWebGL2Renderer(activeCanvas, geometry);
         } catch (err) {
-            const msg = `Graphics initialization failed: ${err.message}`;
-            onError(msg);
-            wasm.destroy();
-            throw new Error(msg);
+            const webgl2Err = err?.message || String(err);
+            console.warn('WebGL2 initialization failed, falling back to Canvas 2D:', webgl2Err);
+            renderer = null;
+        }
+    }
+
+    if (!renderer) {
+        swapFreshCanvas();
+        try {
+            renderer = createCanvas2DRenderer(activeCanvas, geometry);
+        } catch (err) {
+            console.warn('Canvas 2D initialization failed:', err?.message || String(err));
+            renderer = null;
         }
     }
 
     if (!renderer) {
         const msg = webgpuErr
-            ? `Neither WebGPU nor WebGL2 is available in this browser (WebGPU: ${webgpuErr}).`
-            : 'Neither WebGPU nor WebGL2 is available in this browser.';
+            ? `No supported graphics backend available in this browser (WebGPU: ${webgpuErr}).`
+            : 'No supported graphics backend available in this browser.';
         onError(msg);
         wasm.destroy();
         throw new Error(msg);
     }
 
     const syncSize = () => {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, isMobileViewport() ? 1.5 : 2);
         const { w, h } = getCssSize();
         wasm.resize(w, h);
         renderer.resize(Math.round(w * dpr), Math.round(h * dpr));
     };
 
     const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(syncSize) : null;
-    if (resizeObserver) resizeObserver.observe(canvas);
+    if (resizeObserver) resizeObserver.observe(activeCanvas);
     window.addEventListener('resize', syncSize);
     syncSize();
 
@@ -4671,7 +5632,7 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
 
     const hitTestAvatar = (clientX, clientY) => {
         if (!latestFrame || !latestFrame.anchors.length) return -1;
-        const rect = canvas.getBoundingClientRect();
+        const rect = activeCanvas.getBoundingClientRect();
         const x = clientX - rect.left;
         const y = clientY - rect.top;
         let bestId = -1;
@@ -4692,11 +5653,11 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
 
     const onPointerDown = (e) => {
         try {
-            canvas.setPointerCapture(e.pointerId);
+            activeCanvas.setPointerCapture(e.pointerId);
         } catch {
             // Synthetic or non-capturable pointer event
         }
-        const rect = canvas.getBoundingClientRect();
+        const rect = activeCanvas.getBoundingClientRect();
         const nx = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
         const ny = -(((e.clientY - rect.top) / Math.max(rect.height, 1)) * 2 - 1);
         lastNx = nx;
@@ -4708,7 +5669,7 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
             lastPinchDist = null;
             if (hitTestAvatar(e.clientX, e.clientY) < 0 && wasm.cloudDragBegin(nx, ny)) {
                 draggingCloud = true;
-                canvas.style.cursor = 'grabbing';
+                activeCanvas.style.cursor = 'grabbing';
                 onAvatarSpawn(wasm.avatarCount);
             } else {
                 draggingCloud = false;
@@ -4727,7 +5688,7 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
     };
 
     const onPointerMove = (e) => {
-        const rect = canvas.getBoundingClientRect();
+        const rect = activeCanvas.getBoundingClientRect();
         const nx = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
         const ny = -(((e.clientY - rect.top) / Math.max(rect.height, 1)) * 2 - 1);
         cursorSpeed = Math.min(3.5, Math.hypot(nx - lastNx, ny - lastNy) * 16.0 + cursorSpeed * 0.5);
@@ -4764,7 +5725,7 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         } else {
             wasm.setPointer(nx, ny, 0);
             const hovered = hitTestAvatar(e.clientX, e.clientY);
-            canvas.style.cursor = hovered >= 0 ? 'pointer' : (ny > -0.04 ? 'grab' : 'default');
+            activeCanvas.style.cursor = hovered >= 0 ? 'pointer' : (ny > -0.04 ? 'grab' : 'default');
         }
     };
 
@@ -4773,7 +5734,7 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         activePointers.delete(e.pointerId);
         if (draggingCloud) {
             draggingCloud = false;
-            canvas.style.cursor = 'grab';
+            activeCanvas.style.cursor = 'grab';
             audio.playPop();
             onAvatarSpawn(wasm.cloudDragEnd());
         } else if (wasSingle && !pointerMoved) {
@@ -4797,16 +5758,17 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         wasm.orbitCamera(0, 0, e.deltaY * 0.14);
     };
 
-    canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('pointercancel', onPointerUp);
-    canvas.addEventListener('pointerleave', onPointerLeave);
-    canvas.addEventListener('wheel', onWheel, { passive: false });
+    activeCanvas.addEventListener('pointerdown', onPointerDown);
+    activeCanvas.addEventListener('pointermove', onPointerMove);
+    activeCanvas.addEventListener('pointerup', onPointerUp);
+    activeCanvas.addEventListener('pointercancel', onPointerUp);
+    activeCanvas.addEventListener('pointerleave', onPointerLeave);
+    activeCanvas.addEventListener('wheel', onWheel, { passive: false });
 
     const setStep = (step) => {
         currentStep = ((step % 4) + 4) % 4;
         wasm.setOnboardingStep(currentStep);
+        applyPortraitFraming(false);
         onStepChange(currentStep);
     };
 
@@ -4824,10 +5786,6 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         onRandomize(chosen);
         return chosen;
     };
-
-    let currentSeed = 42n;
-    let currentGrass = 30000;
-    let currentFlowers = 4200;
 
     const setAvatar = (idx, archetype, paletteIdx) => {
         wasm.setAvatar(idx, archetype, paletteIdx);
@@ -4978,7 +5936,7 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
             renderer.render(latestFrame);
         },
         orbit: (dx, dy, zoom = 0) => wasm.orbitCamera(dx, dy, zoom),
-        getCanvasSize: () => ({ css: getCssSize(), backing: { w: canvas.width, h: canvas.height } }),
+        getCanvasSize: () => ({ css: getCssSize(), backing: { w: activeCanvas.width, h: activeCanvas.height } }),
     };
     window.__hemoDebug = debugHandle;
 
@@ -4992,6 +5950,9 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         wasmRawBytes: wasm.rawBytes,
         wasmGzipBytes: wasm.gzipBytes,
         avatarCount: wasm.avatarCount,
+        initialGrass: currentGrass,
+        initialFlowers: currentFlowers,
+        canvas: activeCanvas,
         anchors: latestFrame.anchors,
         stats: latestFrame.stats,
     });
@@ -5014,12 +5975,12 @@ export async function mountHemoglobinDemo(canvas, callbacks = {}) {
         cancelAnimationFrame(rafId);
         if (resizeObserver) resizeObserver.disconnect();
         window.removeEventListener('resize', syncSize);
-        canvas.removeEventListener('pointerdown', onPointerDown);
-        canvas.removeEventListener('pointermove', onPointerMove);
-        canvas.removeEventListener('pointerup', onPointerUp);
-        canvas.removeEventListener('pointercancel', onPointerUp);
-        canvas.removeEventListener('pointerleave', onPointerLeave);
-        canvas.removeEventListener('wheel', onWheel);
+        activeCanvas.removeEventListener('pointerdown', onPointerDown);
+        activeCanvas.removeEventListener('pointermove', onPointerMove);
+        activeCanvas.removeEventListener('pointerup', onPointerUp);
+        activeCanvas.removeEventListener('pointercancel', onPointerUp);
+        activeCanvas.removeEventListener('pointerleave', onPointerLeave);
+        activeCanvas.removeEventListener('wheel', onWheel);
         audio.destroy();
         renderer.destroy();
         wasm.destroy();

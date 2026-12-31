@@ -31,6 +31,8 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
+      overscroll-behavior: none;
+      -webkit-touch-callout: none;
       background: linear-gradient(180deg, #2d5992 0%, #7da0ca 54%, #447232 100%);
       font-family: var(--font-sans);
       color: var(--ink);
@@ -44,6 +46,7 @@
       touch-action: none;
       user-select: none;
       -webkit-user-select: none;
+      -webkit-touch-callout: none;
       cursor: grab;
       outline: none;
     }
@@ -141,11 +144,11 @@
 
     /* Collapsible telemetry */
     .telemetry {
+      position: relative;
       justify-self: end;
       display: flex;
       flex-direction: column;
       align-items: flex-end;
-      gap: 8px;
       pointer-events: auto;
     }
     .telemetry-toggle {
@@ -170,6 +173,7 @@
     .telemetry-toggle:hover { background: var(--surface-hover); }
     .backend-dot { width: 6.5px; height: 6.5px; border-radius: 50%; background: #10b981; }
     .backend-dot.webgl2 { background: #2563eb; }
+    .backend-dot.canvas2d { background: #f59e0b; }
     .backend-badge { font-weight: 600; letter-spacing: -0.01em; }
     .telemetry-divider { width: 1px; height: 12px; background: rgba(15, 23, 42, 0.14); }
     .fps-pill {
@@ -184,6 +188,10 @@
     .telemetry[data-open="true"] .chevron { transform: rotate(180deg); }
 
     .telemetry-panel {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      z-index: 20;
       width: 244px;
       padding: 12px 14px;
       border-radius: 16px;
@@ -498,11 +506,46 @@
     .error-msg { margin: 0; font-size: 13px; color: var(--ink-muted); line-height: 1.5; }
 
     @media (max-width: 720px) {
-      .top-bar { grid-template-columns: 1fr auto; }
-      .onboarding-header { grid-column: 1 / -1; order: 3; max-width: 100%; }
+      .top-bar {
+        top: max(12px, env(safe-area-inset-top));
+        left: max(12px, env(safe-area-inset-left));
+        right: max(12px, env(safe-area-inset-right));
+        grid-template-columns: 1fr auto;
+        gap: 8px;
+      }
+      .brand-pill {
+        height: 32px;
+        padding: 0 10px;
+        font-size: 12px;
+        gap: 6px;
+        white-space: nowrap;
+      }
+      .telemetry-toggle {
+        height: 32px;
+        padding: 0 9px 0 10px;
+        font-size: 11.5px;
+        gap: 6px;
+        white-space: nowrap;
+      }
+      .telemetry-panel { width: min(244px, calc(100vw - 24px)); }
+      .onboarding-header { grid-column: 1 / -1; order: 3; max-width: 100%; padding: 0 4px; }
+      .onboarding-title { font-size: 18px; line-height: 1.2; }
+      .onboarding-sub { font-size: 12.5px; margin-top: 3px; }
       .brand-sub, .orbit-hint { display: none; }
-      .picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-      .dock-row { flex-wrap: wrap; justify-content: center; }
+      .bottom-dock {
+        width: calc(100vw - 20px);
+        bottom: max(12px, env(safe-area-inset-bottom));
+        gap: 6px;
+      }
+      .dock-row { flex-wrap: wrap; justify-content: center; gap: 7px 8px; }
+      .step-dots { order: -1; width: 100%; justify-content: center; margin-bottom: 1px; }
+      .dock-left, .dock-actions { flex-wrap: nowrap; justify-content: center; gap: 6px; }
+      .btn { height: 36px; padding: 0 11px; font-size: 12px; white-space: nowrap; }
+      .circle-btn { width: 36px; height: 36px; font-size: 15px; }
+      .speech-bubble { max-width: min(210px, calc(100vw - 36px)); font-size: 12px; padding: 7px 11px; }
+      .picker-modal { padding: 16px; max-height: 86dvh; overflow-y: auto; }
+      .picker-head { flex-wrap: wrap; gap: 10px; }
+      .picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
     }
   </style>
 </head>
@@ -884,9 +927,12 @@
     };
 
     const updateBubbles = ({ anchors, step }) => {
-      const vw = canvas.clientWidth || window.innerWidth;
-      const vh = canvas.clientHeight || window.innerHeight;
+      const activeC = document.getElementById('meadow-canvas') || canvas;
+      const vw = activeC.clientWidth || window.innerWidth;
+      const vh = activeC.clientHeight || window.innerHeight;
       const padX = vw < 680 ? 86 : 116;
+      const topY = vw < 680 ? 132 : 122;
+      const botY = vw < 680 ? 174 : 140;
 
       for (const a of anchors) {
         const b = getOrCreateBubble(a.entityId);
@@ -904,7 +950,7 @@
         if (msg && b.lastText !== msg) { b.text.textContent = msg; b.lastText = msg; }
         if (b.lastColor !== a.colorCss) { b.dot.style.backgroundColor = a.colorCss; b.el.style.borderColor = a.colorCss; b.lastColor = a.colorCss; }
         const x = Math.max(padX, Math.min(vw - padX, a.screenX));
-        const y = Math.max(122, Math.min(vh - 140, a.screenY - 26));
+        const y = Math.max(topY, Math.min(vh - botY, a.screenY - 26));
         const scale = a.talkingWeight > 0.35 ? 1.0 : 0.94;
         b.el.style.opacity = visible ? '1' : '0';
         b.el.style.pointerEvents = visible ? 'auto' : 'none';
@@ -915,11 +961,21 @@
     const fmt = (n) => Math.round(n).toLocaleString('en-US');
 
     mountHemoglobinDemo(canvas, {
-      onReady: ({ backend, backendLabel, wasmGzipBytes, wasmRawBytes, avatarCount }) => {
+      onReady: ({ backend, backendLabel, wasmGzipBytes, wasmRawBytes, avatarCount, initialGrass, canvas: readyCanvas }) => {
         loadingVeil.classList.add('is-hidden');
         backendBadge.textContent = backendLabel;
         statBackend.textContent = backendLabel;
         backendDot.classList.toggle('webgl2', backend === 'webgl2');
+        backendDot.classList.toggle('canvas2d', backend === 'canvas2d');
+        if (typeof initialGrass === 'number') {
+          densityBtns.forEach((btn) => {
+            btn.setAttribute('aria-pressed', Number(btn.dataset.grass) === initialGrass ? 'true' : 'false');
+          });
+        }
+        if (readyCanvas && readyCanvas !== canvas) {
+          readyCanvas.addEventListener('pointerdown', markInteracted, { once: true });
+          readyCanvas.addEventListener('wheel', markInteracted, { once: true, passive: true });
+        }
         statWasm.textContent = `${Math.round(wasmGzipBytes / 1024)} KB gzip`;
         statWasm.title = `${fmt(wasmRawBytes)} bytes raw`;
         syncAvatarCount(avatarCount || 4);
