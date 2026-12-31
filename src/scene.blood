@@ -593,15 +593,15 @@ priv fn scene_spawn_slot_from_cloud(mut s: Scene, spawn_x: f32, spawn_y: f32, sp
 @inline
 pub fn hover_cloud_center(idx: u32, time_sec: f32) -> (f32, f32, f32, f32, f32, f32) {
     let (bx, by, bz, rx, ry, rz, ph) = match idx % 9u32 {
-        0u32 => (-44.0f32, 17.0f32, -70.0f32, 12.5f32, 5.8f32, 8.2f32, 0.4f32),
-        1u32 => ( 46.0f32, 16.2f32, -68.0f32, 11.8f32, 5.5f32, 7.8f32, 1.3f32),
-        2u32 => (-23.5f32, 16.2f32, -62.0f32, 12.6f32, 6.0f32, 8.4f32, 2.2f32),
-        3u32 => ( 26.5f32, 15.6f32, -60.0f32, 12.2f32, 5.8f32, 8.2f32, 3.4f32),
-        4u32 => (  1.5f32, 11.8f32, -46.0f32,  8.8f32, 4.4f32, 5.8f32, 4.6f32),
-        5u32 => (  4.0f32, 17.0f32,  60.0f32, 13.5f32, 6.2f32, 8.8f32, 5.5f32),
-        6u32 => (-20.0f32, 23.0f32, -26.0f32, 10.0f32, 4.2f32, 7.0f32, 6.3f32),
-        7u32 => ( 22.0f32, 24.0f32, -20.0f32,  9.8f32, 4.0f32, 6.8f32, 7.2f32),
-        _    => ( -1.5f32, 26.5f32,   8.0f32, 12.0f32, 4.6f32, 8.2f32, 8.1f32),
+        0u32 => (-46.0f32, 17.5f32, -70.0f32, 12.8f32, 5.9f32, 8.2f32, 0.4f32),
+        1u32 => ( 48.0f32, 16.8f32, -68.0f32, 12.2f32, 5.6f32, 7.8f32, 1.3f32),
+        2u32 => (-24.5f32, 16.0f32, -62.0f32, 12.6f32, 6.0f32, 8.4f32, 2.2f32),
+        3u32 => ( 27.5f32, 15.6f32, -60.0f32, 12.2f32, 5.8f32, 8.2f32, 3.4f32),
+        4u32 => (  0.8f32, 11.6f32, -46.0f32,  9.2f32, 4.5f32, 6.0f32, 4.6f32),
+        5u32 => (  4.0f32, 17.2f32,  60.0f32, 13.5f32, 6.2f32, 8.8f32, 5.5f32),
+        6u32 => (-22.0f32, 24.5f32, -26.0f32, 10.0f32, 4.2f32, 7.0f32, 6.3f32),
+        7u32 => ( 24.0f32, 25.5f32, -20.0f32,  9.8f32, 4.0f32, 6.8f32, 7.2f32),
+        _    => ( -1.5f32, 28.0f32,   8.0f32, 12.0f32, 4.6f32, 8.2f32, 8.1f32),
     }
     let dx = std.f32.sin(time_sec * 0.14f32 + ph * 1.7f32) * 0.85f32
     let dy = std.f32.sin(time_sec * 0.32f32 + ph) * 0.30f32
@@ -967,8 +967,8 @@ pub fn stamp_bend_field(
 }
 
 priv fn step_bend_field(mut s: Scene, dt: f32) {
-    let k = 11.5f32
-    let c = 4.2f32
+    let k = 7.5f32
+    let c = 4.0f32
     let n = BEND_GRID_CELLS.to_u64()
     for idx in 0..n {
         let bx = s.bend_x[idx]
@@ -990,8 +990,8 @@ priv fn step_bend_field(mut s: Scene, dt: f32) {
         s.bend_vz[idx] = nvz
         s.bend_x[idx] = nbx
         s.bend_z[idx] = nbz
-        s.bend_crush[idx] = std.f32.max(0.0f32, crush - dt * 0.58f32)
-        s.bend_fresh[idx] = std.f32.max(0.0f32, fresh - dt * 1.15f32)
+        s.bend_crush[idx] = std.f32.max(0.0f32, crush - dt * 0.44f32)
+        s.bend_fresh[idx] = std.f32.max(0.0f32, fresh - dt * 0.80f32)
     }
 }
 
@@ -1275,6 +1275,9 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
     let dt = std.f32.clamp(dt_raw, 0.0f32, 0.05f32)
     s.time_sec = s.time_sec + dt
     s.frame_index = s.frame_index + 1u32
+    s.wind_strength = 0.86f32
+        + 0.34f32 * (0.5f32 + 0.5f32 * std.f32.sin(s.time_sec * 0.72f32))
+        + 0.18f32 * (0.5f32 + 0.5f32 * std.f32.sin(s.time_sec * 1.63f32 + 1.4f32))
     s.cloud_recoil_timer = std.f32.max(0.0f32, s.cloud_recoil_timer - dt * 0.78f32)
     camera_step(mut s.camera, dt)
 
@@ -1553,9 +1556,9 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
             if ny <= gy {
                 ny = gy
                 if vy < -1.4f32 {
-                    s.avatars[i].squash.v = std.f32.clamp(vy * 1.4f32, -7.0f32, -1.8f32)
-                    impact = std.f32.max(impact, std.f32.clamp(-vy * 0.35f32, 0.2f32, 1.0f32))
-                    vy = -vy * 0.28f32
+                    s.avatars[i].squash.v = std.f32.clamp(vy * 1.65f32, -7.8f32, -2.0f32)
+                    impact = std.f32.max(impact, std.f32.clamp(-vy * 0.38f32, 0.22f32, 1.0f32))
+                    vy = -vy * 0.30f32
                 } else {
                     vy = 0.0f32
                 }
@@ -1575,7 +1578,18 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
 
             let talk_sq = 1.0f32 + std.f32.sin(s.time_sec * 13.0f32 + av.phase) * 0.06f32 * av.talk_energy.x
             let speed = sqrt_pos(vx * vx + vz * vz)
-            let eye_yaw = std.f32.atan2(eye.x - nx, eye.z - nz)
+            let cam_yaw = std.f32.atan2(eye.x - nx, eye.z - nz)
+            let eye_yaw = cam_yaw
+            let cur_dx = s.cursor_x - nx
+            let cur_dz = s.cursor_z - nz
+            if s.cursor_hit == 1u32 && (cur_dx * cur_dx + cur_dz * cur_dz) < 14.44f32 {
+                let c_yaw = std.f32.atan2(cur_dx, cur_dz)
+                eye_yaw = cam_yaw * 0.35f32 + c_yaw * 0.65f32
+            } else if s.active_speaker.to_u64() < n && s.active_speaker.to_u64() != i && s.avatars[s.active_speaker.to_u64()].talk_energy.x > 0.25f32 {
+                let spk = s.avatars[s.active_speaker.to_u64()]
+                let s_yaw = std.f32.atan2(spk.base_x - nx, spk.base_z - nz)
+                eye_yaw = cam_yaw * 0.48f32 + s_yaw * 0.52f32
+            }
             let target_yaw = if speed > 0.25f32 {
                 std.f32.atan2(vx, vz) * 0.42f32 + eye_yaw * 0.58f32
             } else {
@@ -1597,7 +1611,7 @@ pub fn scene_step(mut s: Scene, dt_raw: f32) {
             s.avatars[i].impact_energy = impact
             s.avatars[i].tilt_x = av.tilt_x + (goal_tilt_x - av.tilt_x) * tb
             s.avatars[i].tilt_z = av.tilt_z + (goal_tilt_z - av.tilt_z) * tb
-            s.avatars[i].current_squash = std.f32.clamp(av.squash.x * talk_sq, 0.70f32, 1.38f32)
+            s.avatars[i].current_squash = std.f32.clamp(av.squash.x * talk_sq, 0.68f32, 1.40f32)
             s.avatars[i].current_yaw = av.current_yaw + (goal_yaw - av.current_yaw) * yb
         }
     }

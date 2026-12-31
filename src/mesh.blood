@@ -252,7 +252,35 @@ priv fn append_tapered_limb(
     append_uv_grid_indices(mut lib, base_v, rings, sides)
 }
 
-/// Append a lush broadleaf oak/beech tree with blended crown normals (zero poly sphere seams).
+/// Helper: append a single oriented 3D botanical foliage card (4 verts, 2 tris) sharing `Vertex3D`.
+/// Encodes `card_u` in `pos_u.w`, `card_v` in `norm_v.w`, radial canopy normal in `norm_v.xyz`,
+/// and `(crown_ao, hue_var, sway_weight, mat_id)` in `color`.
+priv fn append_foliage_card(
+    mut lib: MeshLibrary,
+    mut aabb: math.Aabb,
+    cx: f32, cy: f32, cz: f32,
+    rx: f32, ry: f32, rz: f32,
+    ux: f32, uy: f32, uz: f32,
+    half_w: f32, half_h: f32,
+    nx: f32, ny: f32, nz: f32,
+    ao: f32, hue: f32, sway: f32, mat_id: f32,
+) {
+    let base_v = lib.vertices.len().to_u32()
+    let wx = rx * half_w
+    let wy = ry * half_w
+    let wz = rz * half_w
+    let hx = ux * half_h
+    let hy = uy * half_h
+    let hz = uz * half_h
+    push_vert(mut lib, mut aabb, vertex_new(cx - wx - hx, cy - wy - hy, cz - wz - hz, 0.0f32, nx, ny, nz, 0.0f32, ao, hue, sway, mat_id))
+    push_vert(mut lib, mut aabb, vertex_new(cx + wx - hx, cy + wy - hy, cz + wz - hz, 1.0f32, nx, ny, nz, 0.0f32, ao, hue, sway, mat_id))
+    push_vert(mut lib, mut aabb, vertex_new(cx + wx + hx, cy + wy + hy, cz + wz + hz, 1.0f32, nx, ny, nz, 1.0f32, ao, hue, sway, mat_id))
+    push_vert(mut lib, mut aabb, vertex_new(cx - wx + hx, cy - wy + hy, cz - wz + hz, 0.0f32, nx, ny, nz, 1.0f32, ao, hue, sway, mat_id))
+    push_tri(mut lib, base_v, base_v + 1u32, base_v + 2u32)
+    push_tri(mut lib, base_v, base_v + 2u32, base_v + 3u32)
+}
+
+/// Append a gnarled broadleaf oak/beech with 4 spreading limbs and 112 radial-normal botanical leaf cards (`mat_id = 2.0`).
 priv fn append_broadleaf_tree(
     mut lib: MeshLibrary,
     mut aabb: math.Aabb,
@@ -264,74 +292,104 @@ priv fn append_broadleaf_tree(
     let lean_x = std.f32.sin(phase * 1.7f32) * 0.06f32 * h
     let lean_z = std.f32.cos(phase * 1.3f32) * 0.05f32 * h
     let y0 = ty - 0.30f32
-    let trunk_h = h * 0.58f32 + 0.30f32
+    let trunk_h = h * 0.56f32 + 0.30f32
     let tint_b = 0.88f32 + hue_var * 0.18f32
-    append_tapered_limb(mut lib, mut aabb, tx, y0, tz, trunk_h, lean_x, lean_z, h * 0.048f32, h * 0.020f32, 6u32, 4u32, 0.0f32, 0.42f32, phase, tint_b)
+    append_tapered_limb(mut lib, mut aabb, tx, y0, tz, trunk_h, lean_x, lean_z, h * 0.050f32, h * 0.019f32, 6u32, 4u32, 0.0f32, 0.42f32, phase, tint_b)
 
     let fork_x = tx + lean_x * 0.62f32
-    let fork_y = ty + h * 0.38f32
+    let fork_y = ty + h * 0.37f32
     let fork_z = tz + lean_z * 0.62f32
-    let l1_ang = phase * 2.1f32 + 0.4f32
-    let l2_ang = l1_ang + 2.35f32
-    append_tapered_limb(mut lib, mut aabb, fork_x, fork_y, fork_z, h * 0.25f32, std.f32.cos(l1_ang) * h * 0.18f32, std.f32.sin(l1_ang) * h * 0.18f32, h * 0.026f32, h * 0.012f32, 4u32, 2u32, 0.26f32, 0.62f32, phase, tint_b)
-    append_tapered_limb(mut lib, mut aabb, fork_x, fork_y + h * 0.03f32, fork_z, h * 0.22f32, std.f32.cos(l2_ang) * h * 0.16f32, std.f32.sin(l2_ang) * h * 0.16f32, h * 0.023f32, h * 0.011f32, 4u32, 2u32, 0.28f32, 0.64f32, phase, tint_b)
+    let l1_ang = phase * 2.1f32 + 0.35f32
+    for b_idx in 0..4u32 {
+        let fb = b_idx.to_f32()
+        let ang = l1_ang + fb * 1.58f32 + (hash21_m(phase * 7.3f32, fb + 1.0f32) - 0.5f32) * 0.45f32
+        let reach = h * (0.20f32 + 0.05f32 * hash21_m(fb * 3.1f32, phase * 5.7f32))
+        let limb_h = h * (0.26f32 - fb * 0.018f32)
+        let by = fork_y + h * (fb * 0.028f32)
+        let r0 = h * (0.025f32 - fb * 0.002f32)
+        append_tapered_limb(mut lib, mut aabb, fork_x, by, fork_z, limb_h, std.f32.cos(ang) * reach, std.f32.sin(ang) * reach, r0, h * 0.0085f32, 4u32, 2u32, 0.25f32, 0.64f32, phase, tint_b)
+    }
 
     let c_cx = tx + lean_x * 0.88f32
     let c_cy = ty + h * 0.72f32
     let c_cz = tz + lean_z * 0.88f32
-    let stacks: u32 = 6u32
-    let slices: u32 = 10u32
+    let rot = phase * 1.4f32
+    let cr = std.f32.cos(rot)
+    let sr = std.f32.sin(rot)
+    let golden = 2.39996323f32
 
+    // 8 asymmetric sub-boughs x 14 crossed botanical leaf-cluster cards = 112 cards per broadleaf oak.
     for k in 0..8u32 {
         let fk = k.to_f32()
         let (ox, oy, oz, rx, ry, rz) = match k {
-            0u32 => ( 0.00f32,  0.14f32,  0.00f32, 0.34f32, 0.26f32, 0.32f32),
-            1u32 => (-0.23f32,  0.02f32,  0.09f32, 0.25f32, 0.20f32, 0.24f32),
-            2u32 => ( 0.24f32,  0.00f32, -0.07f32, 0.26f32, 0.21f32, 0.24f32),
-            3u32 => (-0.06f32, -0.04f32, -0.22f32, 0.24f32, 0.19f32, 0.23f32),
-            4u32 => ( 0.08f32, -0.05f32,  0.22f32, 0.24f32, 0.19f32, 0.22f32),
-            5u32 => (-0.14f32,  0.20f32, -0.10f32, 0.22f32, 0.19f32, 0.21f32),
-            6u32 => ( 0.15f32,  0.18f32,  0.11f32, 0.21f32, 0.18f32, 0.20f32),
-            _    => ( 0.02f32,  0.28f32, -0.02f32, 0.20f32, 0.16f32, 0.19f32),
+            0u32 => ( 0.00f32,  0.12f32,  0.00f32, 0.28f32, 0.22f32, 0.27f32),
+            1u32 => (-0.23f32,  0.01f32,  0.09f32, 0.22f32, 0.18f32, 0.21f32),
+            2u32 => ( 0.24f32,  0.00f32, -0.07f32, 0.23f32, 0.18f32, 0.22f32),
+            3u32 => (-0.06f32, -0.05f32, -0.22f32, 0.22f32, 0.17f32, 0.21f32),
+            4u32 => ( 0.08f32, -0.06f32,  0.22f32, 0.21f32, 0.17f32, 0.20f32),
+            5u32 => (-0.14f32,  0.19f32, -0.10f32, 0.20f32, 0.16f32, 0.19f32),
+            6u32 => ( 0.15f32,  0.17f32,  0.11f32, 0.19f32, 0.16f32, 0.18f32),
+            _    => ( 0.02f32,  0.27f32, -0.02f32, 0.18f32, 0.15f32, 0.17f32),
         }
-        let rot = phase * 1.4f32
-        let cr = std.f32.cos(rot)
-        let sr = std.f32.sin(rot)
         let lx = c_cx + (ox * cr - oz * sr) * h
         let ly = c_cy + oy * h
         let lz = c_cz + (ox * sr + oz * cr) * h
         let erx = rx * h
         let ery = ry * h
         let erz = rz * h
-        let base_v = lib.vertices.len().to_u32()
-        for j in 0..(stacks + 1u32) {
-            let v = j.to_f32() / stacks.to_f32()
-            let phi = v * std.f32.PI * 0.90f32
-            let sp = std.f32.sin(phi)
-            let cp = std.f32.cos(phi)
-            for i in 0..(slices + 1u32) {
-                let u = i.to_f32() / slices.to_f32()
-                let th = u * std.f32.TAU
-                let sx = sp * std.f32.cos(th)
-                let sy = cp
-                let sz = sp * std.f32.sin(th)
-                let puff = 1.0f32 + 0.11f32 * std.f32.sin(th * 3.0f32 + fk * 2.1f32 + phase) + 0.07f32 * std.f32.cos(phi * 4.0f32 - th * 2.0f32 + fk)
-                let px = lx + sx * erx * puff
-                let py = ly + sy * ery * puff
-                let pz = lz + sz * erz * puff
-                let ln = math.Vec3.new(sx, sy, sz).normalize_or_zero()
-                let cn = math.Vec3.new(px - c_cx, (py - (c_cy - h * 0.06f32)) * 1.15f32, pz - c_cz).normalize_or_zero()
-                let n = math.Vec3.new(cn.x * 0.72f32 + ln.x * 0.28f32, cn.y * 0.72f32 + ln.y * 0.28f32, cn.z * 0.72f32 + ln.z * 0.28f32).normalize_or_zero()
-                let sw = std.f32.clamp((py - ty) / std.f32.max(h, 0.5f32), 0.25f32, 1.05f32)
-                let ao = 0.72f32 + 0.28f32 * std.f32.clamp((py - (ty + h * 0.45f32)) / (h * 0.55f32), 0.0f32, 1.0f32)
-                push_vert(mut lib, mut aabb, vertex_new(px, py, pz, sw, n.x, n.y, n.z, phase + fk * 0.37f32, ao, hue_var, 0.5f32 + 0.5f32 * oy * 2.0f32, 2.0f32))
-            }
+
+        for m in 0..14u32 {
+            let fm = m.to_f32()
+            let seed_a = phase * 11.7f32 + fk * 5.3f32 + fm * 2.1f32
+            let h1 = hash21_m(seed_a, fm * 3.7f32 + fk)
+            let h2 = hash21_m(fk * 9.1f32 + fm, seed_a * 0.63f32)
+            let h3 = hash21_m(phase * 3.9f32 + fm * 7.3f32, fk * 4.9f32 + 1.5f32)
+
+            let y_sp = 1.0f32 - ((fm + 0.5f32) / 14.0f32) * 1.88f32
+            let r_ring = sqrt_pos(std.f32.max(0.0f32, 1.0f32 - y_sp * y_sp))
+            let theta = fm * golden + fk * 1.37f32 + phase * 2.7f32 + (h1 - 0.5f32) * 0.55f32
+            let radial = 0.54f32 + 0.50f32 * h2
+            let px = lx + std.f32.cos(theta) * r_ring * erx * radial
+            let py = ly + y_sp * ery * radial
+            let pz = lz + std.f32.sin(theta) * r_ring * erz * radial
+
+            let cn = math.Vec3.new(px - c_cx, (py - (c_cy - h * 0.14f32)) * 1.18f32, pz - c_cz).normalize_or_zero()
+            let yaw = theta + (h3 - 0.5f32) * 2.1f32 + (if (m & 1u32) == 0u32 { 0.0f32 } else { 1.15f32 })
+            let pitch = (h1 - 0.42f32) * 1.05f32
+            let roll = (h2 - 0.5f32) * 1.15f32
+            let cyw = std.f32.cos(yaw)
+            let syw = std.f32.sin(yaw)
+            let cpi = std.f32.cos(pitch)
+            let spi = std.f32.sin(pitch)
+            let cro = std.f32.cos(roll)
+            let sro = std.f32.sin(roll)
+
+            let r0x = cyw
+            let r0y = 0.0f32
+            let r0z = -syw
+            let f0x = syw * cpi
+            let f0y = spi
+            let f0z = cyw * cpi
+            let u0x = f0y * r0z - f0z * r0y
+            let u0y = f0z * r0x - f0x * r0z
+            let u0z = f0x * r0y - f0y * r0x
+            let crx = r0x * cro + u0x * sro
+            let cry = r0y * cro + u0y * sro
+            let crz = r0z * cro + u0z * sro
+            let cux = u0x * cro - r0x * sro
+            let cuy = u0y * cro - r0y * sro
+            let cuz = u0z * cro - r0z * sro
+
+            let card_sz = h * (0.128f32 + 0.048f32 * h3)
+            let ao = std.f32.clamp(0.42f32 + 0.58f32 * ((py - (ty + h * 0.44f32)) / (h * 0.58f32)) * (0.55f32 + 0.45f32 * radial), 0.42f32, 1.0f32)
+            let card_hue = fract_m(hue_var * 0.68f32 + h1 * 0.34f32 + (if (m & 1u32) == 0u32 { 0.13f32 } else { 0.57f32 }))
+            let sway = std.f32.clamp((py - ty) / std.f32.max(h, 0.5f32), 0.25f32, 1.08f32)
+            append_foliage_card(mut lib, mut aabb, px, py, pz, crx, cry, crz, cux, cuy, cuz, card_sz, card_sz * (0.94f32 + 0.16f32 * h2), cn.x, cn.y, cn.z, ao, card_hue, sway, 2.0f32)
         }
-        append_uv_grid_indices(mut lib, base_v, stacks, slices)
     }
 }
 
-/// Append a graceful highland conifer with 4 drooping scalloped bough tiers (`mat_id = 3.0`).
+/// Append a graceful highland conifer with bark trunk, inner branch spokes, and 96 drooping spruce frond cards (`mat_id = 3.0`).
 priv fn append_conifer_tree(
     mut lib: MeshLibrary,
     mut aabb: math.Aabb,
@@ -344,40 +402,64 @@ priv fn append_conifer_tree(
     let lean_z = std.f32.cos(phase * 1.5f32) * 0.025f32 * h
     let y0 = ty - 0.32f32
     let tint_b = 0.84f32 + hue_var * 0.16f32
-    append_tapered_limb(mut lib, mut aabb, tx, y0, tz, h * 0.88f32 + 0.32f32, lean_x, lean_z, h * 0.040f32, h * 0.010f32, 5u32, 3u32, 0.0f32, 0.78f32, phase, tint_b)
+    append_tapered_limb(mut lib, mut aabb, tx, y0, tz, h * 0.90f32 + 0.32f32, lean_x, lean_z, h * 0.042f32, h * 0.009f32, 5u32, 3u32, 0.0f32, 0.78f32, phase, tint_b)
 
-    let rings: u32 = 3u32
-    let sides: u32 = 7u32
-    for tier in 0..4u32 {
+    // 7 tapering vertical tiers totaling 96 layered drooping spruce/pine bough frond cards.
+    for tier in 0..7u32 {
         let ft = tier.to_f32()
-        let base_h = ty + h * (0.20f32 + ft * 0.18f32)
-        let tier_h = h * (0.36f32 - ft * 0.035f32)
-        let max_r = h * (0.26f32 - ft * 0.048f32)
-        let c_cx = tx + lean_x * (0.3f32 + ft * 0.2f32)
-        let c_cz = tz + lean_z * (0.3f32 + ft * 0.2f32)
-        let base_v = lib.vertices.len().to_u32()
-        for j in 0..(rings + 1u32) {
-            let v = j.to_f32() / rings.to_f32()
-            let r_base = max_r * (1.0f32 - v * 0.94f32)
-            let droop = (1.0f32 - v) * (1.0f32 - v) * (-0.06f32 * h)
-            let py_base = base_h + tier_h * v + droop
-            let sw = std.f32.clamp((py_base - ty) / std.f32.max(h, 0.5f32), 0.18f32, 1.05f32)
-            for i in 0..(sides + 1u32) {
-                let u = i.to_f32() / sides.to_f32()
-                let th = u * std.f32.TAU + ft * 0.55f32 + phase
-                let scallop = 1.0f32 + (1.0f32 - v) * (0.20f32 * std.f32.sin(th * 4.0f32 + ft * 1.9f32) + 0.10f32 * std.f32.cos(th * 7.0f32))
-                let rad = r_base * scallop
-                let sx = std.f32.cos(th)
-                let sz = std.f32.sin(th)
-                let px = c_cx + sx * rad
-                let pz = c_cz + sz * rad
-                let py = py_base - (1.0f32 - v) * 0.03f32 * h * std.f32.abs(std.f32.sin(th * 2.0f32))
-                let n = math.Vec3.new(sx * 0.72f32, 0.68f32 + v * 0.25f32, sz * 0.72f32).normalize_or_zero()
-                let ao = 0.66f32 + 0.34f32 * (v * 0.55f32 + ft * 0.15f32)
-                push_vert(mut lib, mut aabb, vertex_new(px, py, pz, sw, n.x, n.y, n.z, phase + ft * 0.45f32, ao, hue_var, v, 3.0f32))
+        let v_t = ft / 6.0f32
+        let base_h = ty + h * (0.18f32 + v_t * 0.72f32)
+        let tier_r = h * (0.28f32 * (1.0f32 - v_t * 0.78f32) + 0.04f32)
+        let c_cx = tx + lean_x * (0.24f32 + v_t * 0.62f32)
+        let c_cz = tz + lean_z * (0.24f32 + v_t * 0.62f32)
+        let n_cards: u32 = match tier {
+            0u32 => 18u32,
+            1u32 => 17u32,
+            2u32 => 16u32,
+            3u32 => 14u32,
+            4u32 => 12u32,
+            5u32 => 10u32,
+            _    =>  9u32,
+        }
+        // Subtle inner woody bough spokes on the lower 4 tiers.
+        if tier < 4u32 {
+            for spk in 0..3u32 {
+                let s_ang = phase * 1.3f32 + ft * 1.1f32 + spk.to_f32() * 2.094f32
+                append_tapered_limb(mut lib, mut aabb, c_cx, base_h + h * 0.02f32, c_cz, 0.03f32 * h, std.f32.cos(s_ang) * tier_r * 0.66f32, std.f32.sin(s_ang) * tier_r * 0.66f32, h * 0.012f32, h * 0.005f32, 3u32, 1u32, 0.16f32, 0.56f32, phase, tint_b)
             }
         }
-        append_uv_grid_indices(mut lib, base_v, rings, sides)
+        for i in 0..n_cards {
+            let fi = i.to_f32()
+            let seed_c = phase * 9.3f32 + ft * 4.7f32 + fi * 2.3f32
+            let h1 = hash21_m(seed_c, fi * 1.9f32 + ft)
+            let h2 = hash21_m(ft * 6.1f32 + fi, seed_c * 0.71f32)
+            let th = (fi / n_cards.to_f32()) * std.f32.TAU + ft * 0.68f32 + phase + (h1 - 0.5f32) * 0.28f32
+            let sx = std.f32.cos(th)
+            let sz = std.f32.sin(th)
+            let dist_r = tier_r * (0.46f32 + 0.54f32 * h2)
+            let droop_y = -0.085f32 * dist_r + (h1 - 0.5f32) * 0.055f32 * h
+            let px = c_cx + sx * dist_r * 0.72f32
+            let py = base_h + droop_y
+            let pz = c_cz + sz * dist_r * 0.72f32
+
+            // Tangent right vector around trunk + outward drooping bough axis (`up` along card length).
+            let r_vec_x = -sz
+            let r_vec_z = sx
+            let roll = (h2 - 0.5f32) * 0.52f32
+            let cro = std.f32.cos(roll)
+            let sro = std.f32.sin(roll)
+            let out_tilt = 0.62f32 + 0.28f32 * (1.0f32 - v_t)
+            let up_dir = math.Vec3.new(sx * out_tilt, 0.34f32 - 0.42f32 * (1.0f32 - v_t) + h1 * 0.22f32, sz * out_tilt).normalize_or_zero()
+            let r_dir = math.Vec3.new(r_vec_x * cro, sro * 0.72f32, r_vec_z * cro).normalize_or_zero()
+            let cn = math.Vec3.new(sx * 0.72f32, 0.56f32 + v_t * 0.36f32, sz * 0.72f32).normalize_or_zero()
+
+            let card_w = h * (0.092f32 + 0.036f32 * (1.0f32 - v_t) + 0.022f32 * h1)
+            let card_l = h * (0.118f32 + 0.048f32 * (1.0f32 - v_t) + 0.028f32 * h2)
+            let ao = std.f32.clamp(0.42f32 + 0.58f32 * (v_t * 0.52f32 + h2 * 0.48f32), 0.42f32, 1.0f32)
+            let card_hue = fract_m(hue_var * 0.65f32 + h1 * 0.35f32)
+            let sway = std.f32.clamp((py - ty) / std.f32.max(h, 0.5f32), 0.22f32, 1.05f32)
+            append_foliage_card(mut lib, mut aabb, px, py, pz, r_dir.x, r_dir.y, r_dir.z, up_dir.x, up_dir.y, up_dir.z, card_w, card_l, cn.x, cn.y, cn.z, ao, card_hue, sway, 3.0f32)
+        }
     }
 }
 
@@ -981,7 +1063,7 @@ pub fn build_cloud_character(mut lib: MeshLibrary) -> MeshRange {
 /// Construct the complete engine `MeshLibrary` containing all 9 procedural meshes.
 pub fn build_default_mesh_library() -> MeshLibrary {
     let lib = MeshLibrary {
-        vertices: Vec.with_capacity<Vertex3D>(50000u64),
+        vertices: Vec.with_capacity<Vertex3D>(64000u64),
         indices: Vec.with_capacity<u32>(270000u64),
         ranges: Vec.with_capacity<MeshRange>(MESH_COUNT.to_u64()),
     }

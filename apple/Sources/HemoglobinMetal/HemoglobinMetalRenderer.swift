@@ -18,11 +18,13 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     @Published public private(set) var anchors: [ProjectedAnchor] = []
     @Published public private(set) var onboardingStep: UInt32 = 0
     @Published public private(set) var avatarCount: Int = 4
+    @Published public private(set) var soundEnabled: Bool = false
     @Published public private(set) var initializationError: String?
 
-    // MARK: - Engine & GPU Core
+    // MARK: - Engine, Audio & GPU Core
 
     public let engine: HemoglobinEngine?
+    private let audioEngine = HemoglobinAudioEngine()
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let inFlightSemaphore = DispatchSemaphore(value: maxFramesInFlight)
@@ -30,6 +32,8 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
     // MARK: - Pipelines & Depth States
 
+    private let shadowTerrainPipeline: MTLRenderPipelineState
+    private let shadowCharPipeline: MTLRenderPipelineState
     private let skyPipeline: MTLRenderPipelineState
     private let lowCloudPipeline: MTLRenderPipelineState
     private let particlePipeline: MTLRenderPipelineState
@@ -38,7 +42,10 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     private let grassPipeline: MTLRenderPipelineState
     private let flowerPipeline: MTLRenderPipelineState
     private let characterPipeline: MTLRenderPipelineState
+    private let taaPipeline: MTLRenderPipelineState
     private let bloomDownsamplePipeline: MTLRenderPipelineState
+    private let kawaseDownPipeline: MTLRenderPipelineState
+    private let kawaseUpPipeline: MTLRenderPipelineState
     private let bloomBlurPipeline: MTLRenderPipelineState
     private let compositePipeline: MTLRenderPipelineState
 
@@ -64,20 +71,53 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
     private var ringSlots: [FrameRingSlot] = []
 
-    // MARK: - Offscreen HDR & Bloom Ping-Pong Textures
+    // MARK: - Offscreen HDR, Shadow, TAA & Bloom Textures
 
     private var offscreenWidth = 0
     private var offscreenHeight = 0
+    private var shadowTexture: MTLTexture?
     private var hdrColorTexture: MTLTexture?
     private var hdrEmissiveTexture: MTLTexture?
     private var depthTexture: MTLTexture?
-    private var bloomTextureA: MTLTexture?
-    private var bloomTextureB: MTLTexture?
+    private var taaTextureA: MTLTexture?
+    private var taaTextureB: MTLTexture?
+    private var bloomHalfTexture: MTLTexture?
+    private var bloomQtrTexture: MTLTexture?
+    private var bloomEighthTexture: MTLTexture?
     private var dofTextureA: MTLTexture?
     private var dofTextureB: MTLTexture?
     private var bendTexture: MTLTexture?
     private var cloudCellsTexture: MTLTexture?
     private var cloudBakeTexture: MTLTexture?
+
+    // MARK: - TAA / Jitter / PostExtra State
+
+    private struct PostExtraUniform {
+        var prevVPCol0: SIMD4<Float> = .init(1, 0, 0, 0)
+        var prevVPCol1: SIMD4<Float> = .init(0, 1, 0, 0)
+        var prevVPCol2: SIMD4<Float> = .init(0, 0, 1, 0)
+        var prevVPCol3: SIMD4<Float> = .init(0, 0, 0, 1)
+        var currInvVPCol0: SIMD4<Float> = .init(1, 0, 0, 0)
+        var currInvVPCol1: SIMD4<Float> = .init(0, 1, 0, 0)
+        var currInvVPCol2: SIMD4<Float> = .init(0, 0, 1, 0)
+        var currInvVPCol3: SIMD4<Float> = .init(0, 0, 0, 1)
+        var jitterReset: SIMD4<Float> = .zero
+        var sunUvInfo: SIMD4<Float> = .zero
+    }
+
+    private static let halton23: [(Float, Float)] = [
+        (0.0, -1.0 / 6.0), (-0.25, 1.0 / 6.0), (0.25, -7.0 / 18.0), (-0.375, -1.0 / 18.0),
+        (0.125, 5.0 / 18.0), (-0.125, -5.0 / 18.0), (0.375, 1.0 / 18.0), (-0.4375, 7.0 / 18.0),
+    ]
+
+    private var prevVP = matrix_identity_float4x4
+    private var postExtra = PostExtraUniform()
+    private var taaSlot = 0
+    private var taaValid = false
+    private var frameIdx = 0
+    private var lastPointerNorm = SIMD2<Float>(0, 0)
+    private var pointerSpeed: Float = 0
+    private var isDraggingCloud = false
 
     // MARK: - Pre-Allocated CPU Scratch Buffers (Zero Per-Frame Heap Allocations)
 
@@ -85,6 +125,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     nonisolated(unsafe) private var drawCommandScratch: UnsafeMutablePointer<UInt32>
     nonisolated(unsafe) private let statsScratch: UnsafeMutablePointer<UInt32>
     nonisolated(unsafe) private let bendScratch: UnsafeMutablePointer<UInt32>
+    nonisolated(unsafe) private let uniformScratch: UnsafeMutablePointer<Float>
     private var anchorCapacity = 16
     nonisolated(unsafe) private var anchorFloatScratch: UnsafeMutablePointer<Float>
     nonisolated(unsafe) private var anchorColorScratch: UnsafeMutablePointer<UInt32>
@@ -125,6 +166,8 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         self.statsScratch.initialize(repeating: 0, count: HemoglobinEngine.statsU32Count)
         self.bendScratch = .allocate(capacity: HemoglobinEngine.bendGridCells)
         self.bendScratch.initialize(repeating: 0x0000_8080, count: HemoglobinEngine.bendGridCells)
+        self.uniformScratch = .allocate(capacity: HemoglobinEngine.frameUniformFloatCount)
+        self.uniformScratch.initialize(repeating: 0, count: HemoglobinEngine.frameUniformFloatCount)
         self.anchorFloatScratch = .allocate(capacity: 16 * HemoglobinEngine.anchorFloatStride)
         self.anchorFloatScratch.initialize(repeating: 0, count: 16 * HemoglobinEngine.anchorFloatStride)
         self.anchorColorScratch = .allocate(capacity: 16)
@@ -143,6 +186,14 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
         // Build all render pipeline states & depth stencil states up front.
         do {
+            shadowTerrainPipeline = try Self.makeShadowPipeline(
+                device: device, library: library, label: "Hemoglobin.ShadowTerrain",
+                vertexName: "shadow_terrain_vs", fragmentName: "shadow_terrain_fs"
+            )
+            shadowCharPipeline = try Self.makeShadowPipeline(
+                device: device, library: library, label: "Hemoglobin.ShadowChar",
+                vertexName: "shadow_char_vs", fragmentName: nil
+            )
             skyPipeline = try Self.makeScenePipeline(
                 device: device, library: library, label: "Hemoglobin.Sky",
                 vertexName: "sky_vs", fragmentName: "sky_fs"
@@ -173,12 +224,24 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
                 device: device, library: library, label: "Hemoglobin.Character",
                 vertexName: "character_vs", fragmentName: "character_fs"
             )
+            taaPipeline = try Self.makePostPipeline(
+                device: device, library: library, label: "Hemoglobin.TAA",
+                fragmentName: "taa_fs", colorFormat: .rgba16Float
+            )
             bloomDownsamplePipeline = try Self.makePostPipeline(
-                device: device, library: library, label: "Hemoglobin.BloomDownsample",
+                device: device, library: library, label: "Hemoglobin.BloomKaris",
                 fragmentName: "bloom_downsample_fs", colorFormat: .rgba16Float
             )
+            kawaseDownPipeline = try Self.makePostPipeline(
+                device: device, library: library, label: "Hemoglobin.KawaseDown",
+                fragmentName: "kawase_down_fs", colorFormat: .rgba16Float
+            )
+            kawaseUpPipeline = try Self.makeAdditivePostPipeline(
+                device: device, library: library, label: "Hemoglobin.KawaseUp",
+                fragmentName: "kawase_up_fs", colorFormat: .rgba16Float
+            )
             bloomBlurPipeline = try Self.makePostPipeline(
-                device: device, library: library, label: "Hemoglobin.BloomBlur",
+                device: device, library: library, label: "Hemoglobin.DofBlur",
                 fragmentName: "bloom_blur_fs", colorFormat: .rgba16Float
             )
             compositePipeline = try Self.makePostPipeline(
@@ -224,6 +287,16 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             let grassCap = max(engine.grassInstanceCount + 256, 16_384)
             let lightCap = max(engine.pointLightCount + 8, 16)
             allocateRingSlots(meshCapacity: meshCap, grassCapacity: grassCap, lightCapacity: lightCap)
+            let shadowDesc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .depth32Float,
+                width: 2048,
+                height: 2048,
+                mipmapped: false
+            )
+            shadowDesc.usage = [.renderTarget, .shaderRead]
+            shadowDesc.storageMode = .private
+            shadowTexture = device.makeTexture(descriptor: shadowDesc)
+            shadowTexture?.label = "Hemoglobin.SunShadow2048"
             ensureOffscreenTextures(width: Int(initialW), height: Int(initialH))
             let bendDesc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .rgba8Unorm,
@@ -255,13 +328,27 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         drawCommandScratch.deallocate()
         statsScratch.deallocate()
         bendScratch.deallocate()
+        uniformScratch.deallocate()
         anchorFloatScratch.deallocate()
         anchorColorScratch.deallocate()
     }
 
     // MARK: - Interactive Host Controls
 
+    public func toggleSound() {
+        soundEnabled = audioEngine.setEnabled(!soundEnabled)
+    }
+
+    public func stopAudio() {
+        soundEnabled = false
+        audioEngine.stop()
+    }
+
     public func setPointer(normalizedX: Float, normalizedY: Float, isDown: Bool = false) {
+        let p = SIMD2<Float>(normalizedX, normalizedY)
+        let d = simd_length(p - lastPointerNorm)
+        lastPointerNorm = p
+        pointerSpeed = min(3.5, max(pointerSpeed, d * 18.0))
         engine?.setPointer(normalizedX: normalizedX, normalizedY: normalizedY, isDown: isDown)
     }
 
@@ -277,6 +364,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
     public func triggerTalk(characterIndex: UInt32) {
         engine?.triggerTalk(characterIndex: characterIndex)
+        audioEngine.playChime()
     }
 
     public func randomizeAvatars() {
@@ -291,11 +379,13 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
     public func spawnFromCloud() {
         guard let engine else { return }
         avatarCount = Int(engine.spawnFromCloud())
+        audioEngine.playPop()
     }
 
     public func cloudDragBegin(normalizedX: Float, normalizedY: Float) -> Bool {
         guard let engine else { return false }
         let hit = engine.cloudDragBegin(normalizedX: normalizedX, normalizedY: normalizedY)
+        isDraggingCloud = hit
         if hit {
             avatarCount = engine.avatarCount
         }
@@ -308,7 +398,9 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
     public func cloudDragEnd() {
         guard let engine else { return }
+        isDraggingCloud = false
         avatarCount = Int(engine.cloudDragEnd())
+        audioEngine.playPop()
     }
 
     public func setDensity(grass: UInt32, flowers: UInt32) {
@@ -446,6 +538,7 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
         offscreenWidth = w
         offscreenHeight = h
+        taaValid = false
 
         let colorDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba16Float,
@@ -462,6 +555,12 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         hdrEmissiveTexture = device.makeTexture(descriptor: colorDesc)
         hdrEmissiveTexture?.label = "Hemoglobin.HDREmissiveEyeMask"
 
+        taaTextureA = device.makeTexture(descriptor: colorDesc)
+        taaTextureA?.label = "Hemoglobin.TAA.A"
+
+        taaTextureB = device.makeTexture(descriptor: colorDesc)
+        taaTextureB?.label = "Hemoglobin.TAA.B"
+
         let depthDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .depth32Float,
             width: w,
@@ -475,23 +574,112 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
         let hw = max(w / 2, 1)
         let hh = max(h / 2, 1)
-        let bloomDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float,
-            width: hw,
-            height: hh,
-            mipmapped: false
-        )
-        bloomDesc.usage = [.renderTarget, .shaderRead]
-        bloomDesc.storageMode = .private
+        let qw = max(w / 4, 1)
+        let qh = max(h / 4, 1)
+        let ew = max(w / 8, 1)
+        let eh = max(h / 8, 1)
 
-        bloomTextureA = device.makeTexture(descriptor: bloomDesc)
-        bloomTextureA?.label = "Hemoglobin.BloomA"
-        bloomTextureB = device.makeTexture(descriptor: bloomDesc)
-        bloomTextureB?.label = "Hemoglobin.BloomB"
-        dofTextureA = device.makeTexture(descriptor: bloomDesc)
-        dofTextureA?.label = "Hemoglobin.DofA"
-        dofTextureB = device.makeTexture(descriptor: bloomDesc)
-        dofTextureB?.label = "Hemoglobin.DofB"
+        func makeBloomTex(_ tw: Int, _ th: Int, _ label: String) -> MTLTexture? {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba16Float,
+                width: tw,
+                height: th,
+                mipmapped: false
+            )
+            desc.usage = [.renderTarget, .shaderRead]
+            desc.storageMode = .private
+            let tex = device.makeTexture(descriptor: desc)
+            tex?.label = label
+            return tex
+        }
+
+        bloomHalfTexture = makeBloomTex(hw, hh, "Hemoglobin.BloomHalf")
+        bloomQtrTexture = makeBloomTex(qw, qh, "Hemoglobin.BloomQtr")
+        bloomEighthTexture = makeBloomTex(ew, eh, "Hemoglobin.BloomEighth")
+        dofTextureA = makeBloomTex(hw, hh, "Hemoglobin.DofA")
+        dofTextureB = makeBloomTex(hw, hh, "Hemoglobin.DofB")
+    }
+
+    private func updatePostExtraAndJitter(width: Int, height: Int, dstUniforms: UnsafeMutablePointer<Float>) -> (exposure: Float, bloomStrength: Float) {
+        let u = uniformScratch
+        let exposure = u[51]
+        let bloomRaw = u[47]
+
+        // Copy unjittered uniforms verbatim first.
+        let count = HemoglobinEngine.frameUniformFloatCount
+        for i in 0..<count {
+            dstUniforms[i] = u[i]
+        }
+
+        let j = Self.halton23[frameIdx & 7]
+        let jx = (j.0 * 2.0) / Float(max(width, 1))
+        let jy = (j.1 * 2.0) / Float(max(height, 1))
+        for c in 0..<4 {
+            let b = c * 4
+            let cw = u[b + 3]
+            dstUniforms[b] = u[b] + jx * cw
+            dstUniforms[b + 1] = u[b + 1] + jy * cw
+        }
+
+        let vpJ = simd_float4x4(
+            SIMD4<Float>(dstUniforms[0], dstUniforms[1], dstUniforms[2], dstUniforms[3]),
+            SIMD4<Float>(dstUniforms[4], dstUniforms[5], dstUniforms[6], dstUniforms[7]),
+            SIMD4<Float>(dstUniforms[8], dstUniforms[9], dstUniforms[10], dstUniforms[11]),
+            SIMD4<Float>(dstUniforms[12], dstUniforms[13], dstUniforms[14], dstUniforms[15])
+        )
+        let invVpJ = vpJ.inverse
+        for c in 0..<4 {
+            let col = invVpJ[c]
+            let b = 16 + c * 4
+            dstUniforms[b] = col.x
+            dstUniforms[b + 1] = col.y
+            dstUniforms[b + 2] = col.z
+            dstUniforms[b + 3] = col.w
+        }
+
+        let currVP = simd_float4x4(
+            SIMD4<Float>(u[0], u[1], u[2], u[3]),
+            SIMD4<Float>(u[4], u[5], u[6], u[7]),
+            SIMD4<Float>(u[8], u[9], u[10], u[11]),
+            SIMD4<Float>(u[12], u[13], u[14], u[15])
+        )
+        let resetFlag = !taaValid
+        if resetFlag {
+            prevVP = currVP
+            taaValid = true
+        }
+
+        postExtra.prevVPCol0 = prevVP.columns.0
+        postExtra.prevVPCol1 = prevVP.columns.1
+        postExtra.prevVPCol2 = prevVP.columns.2
+        postExtra.prevVPCol3 = prevVP.columns.3
+        postExtra.currInvVPCol0 = SIMD4<Float>(u[16], u[17], u[18], u[19])
+        postExtra.currInvVPCol1 = SIMD4<Float>(u[20], u[21], u[22], u[23])
+        postExtra.currInvVPCol2 = SIMD4<Float>(u[24], u[25], u[26], u[27])
+        postExtra.currInvVPCol3 = SIMD4<Float>(u[28], u[29], u[30], u[31])
+        postExtra.jitterReset = SIMD4<Float>(jx, jy, Float(frameIdx & 15), resetFlag ? 1.0 : 0.0)
+
+        // Project distant sun point into top-left UV space (matches post_vs flipY = true).
+        let camP = SIMD3<Float>(u[32], u[33], u[34])
+        let sunRaw = SIMD3<Float>(u[36], u[37], u[38])
+        let sunLen = max(simd_length(sunRaw), 1.0e-5)
+        let sd = sunRaw / sunLen
+        let sunP = SIMD4<Float>(camP + sd * 200.0, 1.0)
+        let clip = currVP * sunP
+        let forward = clip.w > 0.1
+        let ndcX = forward ? (clip.x / clip.w) : 0.5
+        let ndcY = forward ? (clip.y / clip.w) : 0.5
+        let sunU = ndcX * 0.5 + 0.5
+        let sunV = 0.5 - ndcY * 0.5
+        let fwdRaw = SIMD3<Float>(u[3], u[7], u[11])
+        let fwdLen = max(simd_length(fwdRaw), 1.0e-5)
+        let dotSun = simd_dot(sd, fwdRaw / fwdLen)
+        let facing = forward ? max(0.0, min(1.0, (dotSun - 0.10) / 0.65)) : 0.0
+        postExtra.sunUvInfo = SIMD4<Float>(sunU, sunV, facing, 1.0)
+
+        prevVP = currVP
+        frameIdx &+= 1
+        return (exposure: exposure, bloomStrength: bloomRaw * 0.56)
     }
 
     // MARK: - MTKViewDelegate
@@ -517,11 +705,15 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         ensureOffscreenTextures(width: dw, height: dh)
         engine.resize(width: UInt32(dw), height: UInt32(dh))
 
-        guard let hdrColor = hdrColorTexture,
+        guard let shadowTex = shadowTexture,
+              let hdrColor = hdrColorTexture,
               let hdrEmissive = hdrEmissiveTexture,
               let depthTex = depthTexture,
-              let bloomA = bloomTextureA,
-              let bloomB = bloomTextureB,
+              let taaA = taaTextureA,
+              let taaB = taaTextureB,
+              let bloomHalf = bloomHalfTexture,
+              let bloomQtr = bloomQtrTexture,
+              let bloomEighth = bloomEighthTexture,
               let currentDrawable = view.currentDrawable,
               let finalPassDesc = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer() else {
@@ -556,11 +748,29 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         ensureRingCapacity(slotIndex: slotIdx, meshCount: meshCount, grassCount: grassCount, lightCount: lightCount)
         let slot = ringSlots[slotIdx]
 
-        // Zero-copy write directly into triple-buffered MTLBuffer.contents().
+        // Copy Blood's unjittered uniforms to scratch, inject Halton(2,3) jitter into GPU slot copy only.
         engine.copyFrameUniforms(
-            into: slot.uniformBuffer.contents().assumingMemoryBound(to: Float.self),
+            into: uniformScratch,
             floatCapacity: HemoglobinEngine.frameUniformFloatCount
         )
+        let compositeParams = updatePostExtraAndJitter(
+            width: dw,
+            height: dh,
+            dstUniforms: slot.uniformBuffer.contents().assumingMemoryBound(to: Float.self)
+        )
+
+        // Update procedural audio engine from Blood wind and pointer state.
+        let pullW = uniformScratch[71]
+        let dragPull: Float
+        if isDraggingCloud && pullW >= 1.0 && pullW < 20.0 {
+            let frac = (pullW - 1.0).truncatingRemainder(dividingBy: 2.0)
+            dragPull = max(0.12, min(1.0, 1.0 - frac))
+        } else {
+            dragPull = 0.0
+        }
+        audioEngine.update(windStrength: uniformScratch[54], cursorSpeed: pointerSpeed, dragPull: dragPull)
+        pointerSpeed *= max(0.0, 1.0 - dt * 8.5)
+
         if meshCount > 0 {
             engine.copyMeshInstances(
                 into: slot.meshInstanceBuffer.contents().assumingMemoryBound(to: Float.self),
@@ -601,41 +811,67 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             u32Capacity: drawCommandCapacity * Self.drawCommandStrideU32
         )
 
-        // Encode Pass 0: Main Offscreen HDR Scene Pass (MRT: color0 + emissive/eyeMask1 + depth32F).
-        encodeScenePass(
+        // Pass 0: 2048x2048 directional sun shadow map (alpha-tested leaf cards + companions).
+        encodeShadowPass(
             commandBuffer: commandBuffer,
-            hdrColor: hdrColor,
-            hdrEmissive: hdrEmissive,
-            depthTex: depthTex,
+            shadowTex: shadowTex,
             vertexBuffer: vertexBuffer,
             indexBuffer: indexBuffer,
             slot: slot,
             commandCount: copiedCommands
         )
 
-        // Encode Pass 1..7: Half-res downsample + 3-pass wide separable Gaussian bloom.
+        // Pass 1: Main Offscreen HDR Scene Pass (MRT: color0 + emissive/eyeMask1 + depth32F).
+        encodeScenePass(
+            commandBuffer: commandBuffer,
+            hdrColor: hdrColor,
+            hdrEmissive: hdrEmissive,
+            depthTex: depthTex,
+            shadowTex: shadowTex,
+            vertexBuffer: vertexBuffer,
+            indexBuffer: indexBuffer,
+            slot: slot,
+            commandCount: copiedCommands
+        )
+
+        // Pass 2: YCoCg variance-clipped TAA resolve.
+        let taaRead = (taaSlot == 0) ? taaB : taaA
+        let taaWrite = (taaSlot == 0) ? taaA : taaB
+        taaSlot ^= 1
+        encodeTaaPass(
+            commandBuffer: commandBuffer,
+            currColor: hdrColor,
+            histColor: taaRead,
+            depthTex: depthTex,
+            outColor: taaWrite
+        )
+
+        // Pass 3: Karis 5-tap extract + 3-mip Dual-Kawase bloom pyramid.
         encodeBloomPasses(
             commandBuffer: commandBuffer,
             emissiveSource: hdrEmissive,
-            bloomA: bloomA,
-            bloomB: bloomB
+            bloomHalf: bloomHalf,
+            bloomQtr: bloomQtr,
+            bloomEighth: bloomEighth
         )
 
-        // Encode half-res bokeh DoF blur of hdrColor.
+        // Pass 4: Half-res bokeh DoF blur of TAA-resolved color.
         if let dofA = dofTextureA, let dofB = dofTextureB {
-            encodeDofBlurPasses(commandBuffer: commandBuffer, sceneSource: hdrColor, dofA: dofA, dofB: dofB)
+            encodeDofBlurPasses(commandBuffer: commandBuffer, sceneSource: taaWrite, dofA: dofA, dofB: dofB)
         }
 
-        // Encode Final Pass: DoF bokeh + eye-safe bloom composite + vignette + ACES Filmic -> sRGB drawable.
+        // Pass 5: 32-tap hex bokeh + crepuscular sun shafts + Dual-Kawase bloom + AgX Punchy -> sRGB drawable.
         encodeCompositePass(
             commandBuffer: commandBuffer,
             renderPassDescriptor: finalPassDesc,
             uniformBuffer: slot.uniformBuffer,
-            sceneColor: hdrColor,
-            bloomColor: bloomB,
+            sceneColor: taaWrite,
+            bloomColor: bloomHalf,
             emissiveEyeMask: hdrEmissive,
             depthTexture: depthTex,
-            dofTexture: dofTextureA ?? hdrColor
+            dofTexture: dofTextureA ?? taaWrite,
+            exposure: compositeParams.exposure,
+            bloomStrength: compositeParams.bloomStrength
         )
 
         commandBuffer.present(currentDrawable)
@@ -674,11 +910,81 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
 
     // MARK: - Pass Encoders
 
+    private func encodeShadowPass(
+        commandBuffer: MTLCommandBuffer,
+        shadowTex: MTLTexture,
+        vertexBuffer: MTLBuffer,
+        indexBuffer: MTLBuffer,
+        slot: FrameRingSlot,
+        commandCount: Int
+    ) {
+        let passDesc = MTLRenderPassDescriptor()
+        passDesc.depthAttachment.texture = shadowTex
+        passDesc.depthAttachment.loadAction = .clear
+        passDesc.depthAttachment.clearDepth = 1.0
+        passDesc.depthAttachment.storeAction = .store
+
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDesc) else { return }
+        encoder.label = "Hemoglobin.SunShadow"
+        encoder.setCullMode(.none)
+        encoder.setDepthBias(1.0, slopeScale: 1.4, clamp: 0.0)
+        encoder.setDepthStencilState(sceneDepthState)
+
+        encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
+        encoder.setVertexBuffer(slot.uniformBuffer, offset: 0, index: 1)
+        encoder.setVertexBuffer(slot.meshInstanceBuffer, offset: 0, index: 2)
+
+        for i in 0..<commandCount {
+            let base = i * Self.drawCommandStrideU32
+            let pipelineRaw = drawCommandScratch[base + 1]
+            let firstIndex = Int(drawCommandScratch[base + 2])
+            let indexCount = Int(drawCommandScratch[base + 3])
+            let firstInstance = Int(drawCommandScratch[base + 4])
+            let instanceCount = Int(drawCommandScratch[base + 5])
+            let baseVertex = Int(Int32(bitPattern: drawCommandScratch[base + 6]))
+
+            guard let kind = HemoglobinPipelineKind(rawValue: pipelineRaw), instanceCount > 0 else {
+                continue
+            }
+
+            switch kind {
+            case .terrain:
+                encoder.setRenderPipelineState(shadowTerrainPipeline)
+                encoder.drawIndexedPrimitives(
+                    type: .triangle,
+                    indexCount: indexCount,
+                    indexType: .uint32,
+                    indexBuffer: indexBuffer,
+                    indexBufferOffset: firstIndex * MemoryLayout<UInt32>.stride,
+                    instanceCount: instanceCount,
+                    baseVertex: baseVertex,
+                    baseInstance: firstInstance
+                )
+            case .characterOpaque, .characterGlow:
+                encoder.setRenderPipelineState(shadowCharPipeline)
+                encoder.drawIndexedPrimitives(
+                    type: .triangle,
+                    indexCount: indexCount,
+                    indexType: .uint32,
+                    indexBuffer: indexBuffer,
+                    indexBufferOffset: firstIndex * MemoryLayout<UInt32>.stride,
+                    instanceCount: instanceCount,
+                    baseVertex: baseVertex,
+                    baseInstance: firstInstance
+                )
+            default:
+                break
+            }
+        }
+        encoder.endEncoding()
+    }
+
     private func encodeScenePass(
         commandBuffer: MTLCommandBuffer,
         hdrColor: MTLTexture,
         hdrEmissive: MTLTexture,
         depthTex: MTLTexture,
+        shadowTex: MTLTexture,
         vertexBuffer: MTLBuffer,
         indexBuffer: MTLBuffer,
         slot: FrameRingSlot,
@@ -715,12 +1021,14 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         if let bendTexture {
             encoder.setVertexTexture(bendTexture, index: 0)
         }
+        encoder.setVertexTexture(shadowTex, index: 1)
         if let cloudCellsTexture {
             encoder.setFragmentTexture(cloudCellsTexture, index: 0)
         }
         if let cloudBakeTexture {
             encoder.setFragmentTexture(cloudBakeTexture, index: 1)
         }
+        encoder.setFragmentTexture(shadowTex, index: 2)
 
         var hasSky = false
         for i in 0..<commandCount {
@@ -1229,20 +1537,44 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         }
     }
 
+    private func encodeTaaPass(
+        commandBuffer: MTLCommandBuffer,
+        currColor: MTLTexture,
+        histColor: MTLTexture,
+        depthTex: MTLTexture,
+        outColor: MTLTexture
+    ) {
+        let desc = MTLRenderPassDescriptor()
+        desc.colorAttachments[0].texture = outColor
+        desc.colorAttachments[0].loadAction = .dontCare
+        desc.colorAttachments[0].storeAction = .store
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: desc) else { return }
+        encoder.label = "Hemoglobin.TAA"
+        encoder.setRenderPipelineState(taaPipeline)
+        encoder.setFragmentTexture(currColor, index: 0)
+        encoder.setFragmentTexture(histColor, index: 1)
+        encoder.setFragmentTexture(depthTex, index: 2)
+        var pe = postExtra
+        encoder.setFragmentBytes(&pe, length: MemoryLayout<PostExtraUniform>.stride, index: 6)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+    }
+
     private func encodeBloomPasses(
         commandBuffer: MTLCommandBuffer,
         emissiveSource: MTLTexture,
-        bloomA: MTLTexture,
-        bloomB: MTLTexture
+        bloomHalf: MTLTexture,
+        bloomQtr: MTLTexture,
+        bloomEighth: MTLTexture
     ) {
-        // 1. Half-resolution downsample from HDR emissive buffer.
+        // 1. Half-resolution Karis 5-tap extract from HDR emissive buffer.
         do {
             let desc = MTLRenderPassDescriptor()
-            desc.colorAttachments[0].texture = bloomA
+            desc.colorAttachments[0].texture = bloomHalf
             desc.colorAttachments[0].loadAction = .dontCare
             desc.colorAttachments[0].storeAction = .store
             if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: desc) {
-                encoder.label = "Hemoglobin.BloomDownsample"
+                encoder.label = "Hemoglobin.BloomKaris"
                 encoder.setRenderPipelineState(bloomDownsamplePipeline)
                 encoder.setFragmentTexture(emissiveSource, index: 0)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -1250,36 +1582,74 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             }
         }
 
-        // 2. Three wide separable Gaussian H+V passes for silky isotropic character halos.
-        let invW = 1.0 / Float(max(bloomA.width, 1))
-        let invH = 1.0 / Float(max(bloomA.height, 1))
-        let radii: [Float] = [1.0, 2.0, 3.2]
+        let hw = Float(max(bloomHalf.width, 1))
+        let hh = Float(max(bloomHalf.height, 1))
+        let qw = Float(max(bloomQtr.width, 1))
+        let qh = Float(max(bloomQtr.height, 1))
+        let ew = Float(max(bloomEighth.width, 1))
+        let eh = Float(max(bloomEighth.height, 1))
 
-        for (passIdx, radius) in radii.enumerated() {
-            var hParams = SIMD4<Float>(invW, 0.0, radius, 0.0)
-            let hDesc = MTLRenderPassDescriptor()
-            hDesc.colorAttachments[0].texture = bloomB
-            hDesc.colorAttachments[0].loadAction = .dontCare
-            hDesc.colorAttachments[0].storeAction = .store
-            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: hDesc) {
-                encoder.label = "Hemoglobin.BloomBlurH[\(passIdx)]"
-                encoder.setRenderPipelineState(bloomBlurPipeline)
-                encoder.setFragmentTexture(bloomA, index: 0)
-                encoder.setFragmentBytes(&hParams, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
+        // 2. Dual-Kawase downsample pyramid (unified constants with WebGPU/WebGL2).
+        var down0 = SIMD4<Float>(1.0 / hw, 1.0 / hh, 0.0, 0.0)
+        do {
+            let desc = MTLRenderPassDescriptor()
+            desc.colorAttachments[0].texture = bloomQtr
+            desc.colorAttachments[0].loadAction = .dontCare
+            desc.colorAttachments[0].storeAction = .store
+            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: desc) {
+                encoder.label = "Hemoglobin.KawaseDownQtr"
+                encoder.setRenderPipelineState(kawaseDownPipeline)
+                encoder.setFragmentTexture(bloomHalf, index: 0)
+                encoder.setFragmentBytes(&down0, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 encoder.endEncoding()
             }
+        }
 
-            var vParams = SIMD4<Float>(0.0, invH, radius, 0.0)
-            let vDesc = MTLRenderPassDescriptor()
-            vDesc.colorAttachments[0].texture = bloomA
-            vDesc.colorAttachments[0].loadAction = .dontCare
-            vDesc.colorAttachments[0].storeAction = .store
-            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: vDesc) {
-                encoder.label = "Hemoglobin.BloomBlurV[\(passIdx)]"
-                encoder.setRenderPipelineState(bloomBlurPipeline)
-                encoder.setFragmentTexture(bloomB, index: 0)
-                encoder.setFragmentBytes(&vParams, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
+        var down1 = SIMD4<Float>(1.0 / qw, 1.0 / qh, 0.0, 0.0)
+        do {
+            let desc = MTLRenderPassDescriptor()
+            desc.colorAttachments[0].texture = bloomEighth
+            desc.colorAttachments[0].loadAction = .dontCare
+            desc.colorAttachments[0].storeAction = .store
+            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: desc) {
+                encoder.label = "Hemoglobin.KawaseDownEighth"
+                encoder.setRenderPipelineState(kawaseDownPipeline)
+                encoder.setFragmentTexture(bloomQtr, index: 0)
+                encoder.setFragmentBytes(&down1, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                encoder.endEncoding()
+            }
+        }
+
+        // 3. Dual-Kawase additive upsample pyramid (.load preserves destination mip!).
+        var up0 = SIMD4<Float>(0.5 / ew, 0.5 / eh, 0.72, 0.0)
+        do {
+            let desc = MTLRenderPassDescriptor()
+            desc.colorAttachments[0].texture = bloomQtr
+            desc.colorAttachments[0].loadAction = .load
+            desc.colorAttachments[0].storeAction = .store
+            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: desc) {
+                encoder.label = "Hemoglobin.KawaseUpQtr"
+                encoder.setRenderPipelineState(kawaseUpPipeline)
+                encoder.setFragmentTexture(bloomEighth, index: 0)
+                encoder.setFragmentBytes(&up0, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                encoder.endEncoding()
+            }
+        }
+
+        var up1 = SIMD4<Float>(0.5 / qw, 0.5 / qh, 0.62, 0.0)
+        do {
+            let desc = MTLRenderPassDescriptor()
+            desc.colorAttachments[0].texture = bloomHalf
+            desc.colorAttachments[0].loadAction = .load
+            desc.colorAttachments[0].storeAction = .store
+            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: desc) {
+                encoder.label = "Hemoglobin.KawaseUpHalf"
+                encoder.setRenderPipelineState(kawaseUpPipeline)
+                encoder.setFragmentTexture(bloomQtr, index: 0)
+                encoder.setFragmentBytes(&up1, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 encoder.endEncoding()
             }
@@ -1345,30 +1715,32 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         bloomColor: MTLTexture,
         emissiveEyeMask: MTLTexture,
         depthTexture: MTLTexture,
-        dofTexture: MTLTexture
+        dofTexture: MTLTexture,
+        exposure: Float,
+        bloomStrength: Float
     ) {
         renderPassDescriptor.colorAttachments[0].loadAction = .dontCare
         renderPassDescriptor.colorAttachments[0].storeAction = .store
-        // Always composite from the texture written by the final BloomBlurV pass (bloomTextureA).
-        let finalBloom = bloomTextureA ?? bloomColor
 
         var params = SIMD4<Float>(
-            1.02, // exposure
-            0.78, // eye-safe bloom strength
-            0.30, // vignette
+            exposure,
+            bloomStrength,
+            0.14, // vignette matching WGSL/WebGL2 AgX Punchy composite
             0.0
         )
+        var pe = postExtra
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPassDescriptor) else { return }
-        encoder.label = "Hemoglobin.ACESComposite"
+        encoder.label = "Hemoglobin.AgXComposite"
         encoder.setRenderPipelineState(compositePipeline)
         encoder.setFragmentBuffer(uniformBuffer, offset: 0, index: 1)
         encoder.setFragmentTexture(sceneColor, index: 0)
-        encoder.setFragmentTexture(finalBloom, index: 1)
+        encoder.setFragmentTexture(bloomColor, index: 1)
         encoder.setFragmentTexture(emissiveEyeMask, index: 2)
         encoder.setFragmentTexture(depthTexture, index: 3)
         encoder.setFragmentTexture(dofTexture, index: 4)
         encoder.setFragmentBytes(&params, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
+        encoder.setFragmentBytes(&pe, length: MemoryLayout<PostExtraUniform>.stride, index: 6)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
     }
@@ -1400,6 +1772,22 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
             options.fastMathEnabled = false
         }
         return try device.makeLibrary(source: source, options: options)
+    }
+
+    private static func makeShadowPipeline(
+        device: MTLDevice,
+        library: MTLLibrary,
+        label: String,
+        vertexName: String,
+        fragmentName: String?
+    ) throws -> MTLRenderPipelineState {
+        let desc = MTLRenderPipelineDescriptor()
+        desc.label = label
+        desc.vertexFunction = library.makeFunction(name: vertexName)
+        desc.fragmentFunction = fragmentName.flatMap { library.makeFunction(name: $0) }
+        desc.colorAttachments[0].pixelFormat = .invalid
+        desc.depthAttachmentPixelFormat = .depth32Float
+        return try device.makeRenderPipelineState(descriptor: desc)
     }
 
     private static func makeScenePipeline(
@@ -1477,6 +1865,28 @@ public final class HemoglobinMetalRenderer: NSObject, MTKViewDelegate, Observabl
         desc.vertexFunction = library.makeFunction(name: "post_vs")
         desc.fragmentFunction = library.makeFunction(name: fragmentName)
         desc.colorAttachments[0].pixelFormat = colorFormat
+        return try device.makeRenderPipelineState(descriptor: desc)
+    }
+
+    private static func makeAdditivePostPipeline(
+        device: MTLDevice,
+        library: MTLLibrary,
+        label: String,
+        fragmentName: String,
+        colorFormat: MTLPixelFormat
+    ) throws -> MTLRenderPipelineState {
+        let desc = MTLRenderPipelineDescriptor()
+        desc.label = label
+        desc.vertexFunction = library.makeFunction(name: "post_vs")
+        desc.fragmentFunction = library.makeFunction(name: fragmentName)
+        desc.colorAttachments[0].pixelFormat = colorFormat
+        desc.colorAttachments[0].isBlendingEnabled = true
+        desc.colorAttachments[0].rgbBlendOperation = .add
+        desc.colorAttachments[0].sourceRGBBlendFactor = .one
+        desc.colorAttachments[0].destinationRGBBlendFactor = .one
+        desc.colorAttachments[0].alphaBlendOperation = .add
+        desc.colorAttachments[0].sourceAlphaBlendFactor = .zero
+        desc.colorAttachments[0].destinationAlphaBlendFactor = .one
         return try device.makeRenderPipelineState(descriptor: desc)
     }
 }

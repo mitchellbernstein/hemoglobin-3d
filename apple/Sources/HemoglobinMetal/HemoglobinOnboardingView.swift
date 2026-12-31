@@ -104,7 +104,10 @@ public struct HemoglobinOnboardingView: View {
         }
         .background(Color(red: 0.11, green: 0.24, blue: 0.56))
         .onAppear { replayConversation() }
-        .onDisappear { scriptTask?.cancel() }
+        .onDisappear {
+            scriptTask?.cancel()
+            coordinator.stopAudio()
+        }
         .sheet(isPresented: $showAvatarPicker) {
             AvatarPickerSheet(
                 seed: $pickerSeed,
@@ -312,6 +315,22 @@ public struct HemoglobinOnboardingView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Bring out a friend from the cloud")
+
+            Button {
+                coordinator.toggleSound()
+            } label: {
+                Image(systemName: coordinator.soundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(
+                        coordinator.soundEnabled ? Color(red: 0.08, green: 0.53, blue: 0.99).opacity(0.62) : Color.black.opacity(0.24),
+                        in: Circle()
+                    )
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(coordinator.soundEnabled ? "Mute meadow soundscape" : "Enable meadow soundscape")
 
             Spacer()
 
@@ -617,6 +636,7 @@ private final class HemoglobinViewHost: ObservableObject {
     @Published var initializationError: String?
     @Published var activeDensity: Int = 30_000
     @Published var avatarCount: Int = 4
+    @Published var soundEnabled: Bool = false
 
     private(set) var renderer: HemoglobinMetalRenderer?
     private var cancellables = Set<AnyCancellable>()
@@ -645,6 +665,9 @@ private final class HemoglobinViewHost: ObservableObject {
         newRenderer.$avatarCount
             .sink { [weak self] value in self?.avatarCount = value }
             .store(in: &cancellables)
+        newRenderer.$soundEnabled
+            .sink { [weak self] value in self?.soundEnabled = value }
+            .store(in: &cancellables)
     }
 
     func setOnboardingStep(_ step: UInt32) {
@@ -670,6 +693,14 @@ private final class HemoglobinViewHost: ObservableObject {
 
     func spawnFromCloud() {
         renderer?.spawnFromCloud()
+    }
+
+    func toggleSound() {
+        renderer?.toggleSound()
+    }
+
+    func stopAudio() {
+        renderer?.stopAudio()
     }
 }
 

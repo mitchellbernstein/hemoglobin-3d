@@ -214,15 +214,15 @@ pub fn compile_frame(scene: Scene, mut fb: FrameBuffers) {
         inv_vp_col3: vec4_to_f4(inv_vp.w_axis),
         camera_pos_time: f4(eye.x, eye.y, eye.z, scene.time_sec),
         sun_dir_intensity: f4(sun_dir.x, sun_dir.y, sun_dir.z, 1.75f32),
-        // Crisp natural cerulean zenith + clean highland aerial haze coefficient.
-        sky_zenith_fog: f4(0.055f32, 0.245f32, 0.720f32, 0.0046f32),
-        // Warm sunlit cream-gold horizon + bloom strength.
-        sky_horizon_bloom: f4(0.950f32, 0.860f32, 0.760f32, 0.46f32),
-        // Meadow bounce RGB + exposure.
-        ground_ambient_exposure: f4(0.115f32, 0.265f32, 0.075f32, 1.06f32),
+        // Crisp luminous cerulean zenith + clean highland aerial haze coefficient.
+        sky_zenith_fog: f4(0.045f32, 0.235f32, 0.780f32, 0.0038f32),
+        // Warm sunlit cream horizon + bloom strength.
+        sky_horizon_bloom: f4(0.960f32, 0.915f32, 0.845f32, 0.48f32),
+        // Meadow bounce RGB + AgX Punchy exposure.
+        ground_ambient_exposure: f4(0.115f32, 0.265f32, 0.075f32, 1.12f32),
         viewport_wind: f4(scene.viewport_w.to_f32(), scene.viewport_h.to_f32(), scene.wind_strength, light_count.to_f32()),
         // Vivid azure sky ambient fill RGB + z_near.
-        fog_color_near: f4(0.240f32, 0.490f32, 0.900f32, scene.camera.z_near),
+        fog_color_near: f4(0.280f32, 0.540f32, 0.940f32, scene.camera.z_near),
         // Warm golden bloom tint RGB + z_far.
         bloom_tint_far: f4(1.00f32, 0.94f32, 0.84f32, scene.camera.z_far),
         cursor_world_radius: f4(scene.cursor_x, scene.cursor_y, scene.cursor_z, cursor_rad),

@@ -309,6 +309,8 @@
       cursor: pointer;
     }
     .circle-btn:hover { background: rgba(15, 23, 42, 0.42); }
+    .circle-btn[aria-pressed="true"] { background: rgba(255, 255, 255, 0.28); border-color: rgba(255, 255, 255, 0.65); }
+    [hidden] { display: none !important; }
 
     .step-dots { display: inline-flex; align-items: center; gap: 7px; }
     .step-dot {
@@ -541,7 +543,7 @@
           <span class="t-label">Wildflowers</span><span class="t-val" id="stat-flowers">--</span>
           <span class="t-label">Draw calls</span><span class="t-val" id="stat-draws">--</span>
           <span class="t-label">Triangles</span><span class="t-val" id="stat-tris">--</span>
-          <span class="t-label">hemoglobin.wasm</span><span class="t-val" id="stat-wasm">73 KB gzip</span>
+          <span class="t-label">hemoglobin.wasm</span><span class="t-val" id="stat-wasm">74 KB gzip</span>
           <div class="density-row">
             <span class="t-label">Density</span>
             <div class="density-pills" role="group" aria-label="Grass density">
@@ -568,6 +570,14 @@
             <span class="spawn-count" id="spawn-count">4</span>
           </button>
           <button type="button" class="circle-btn" id="back-btn" aria-label="Previous step">←</button>
+          <button type="button" class="circle-btn" id="audio-btn" aria-pressed="false" aria-label="Toggle meadow sound" title="Toggle meadow sound">
+            <svg id="audio-icon-off" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M11 5L6 9H2v6h4l5 4V5z"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>
+            </svg>
+            <svg id="audio-icon-on" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+              <path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+            </svg>
+          </button>
         </div>
         <div class="step-dots" role="tablist" aria-label="Onboarding steps">
           <button type="button" class="step-dot" data-step="0" aria-current="step" aria-label="Step 1"></button>
@@ -659,6 +669,9 @@
     const spawnBtn = document.getElementById('spawn-btn');
     const spawnCountEl = document.getElementById('spawn-count');
     const backBtn = document.getElementById('back-btn');
+    const audioBtn = document.getElementById('audio-btn');
+    const audioIconOff = document.getElementById('audio-icon-off');
+    const audioIconOn = document.getElementById('audio-icon-on');
     const continueBtn = document.getElementById('continue-btn');
     const pickAvatarBtn = document.getElementById('pick-avatar-btn');
     const randomizeBtn = document.getElementById('randomize-btn');
@@ -757,6 +770,15 @@
     };
 
     replayBtn.addEventListener('click', replayConversation);
+    audioBtn.addEventListener('click', () => {
+      markInteracted();
+      if (!demo || typeof demo.setAudioEnabled !== 'function') return;
+      const next = !demo.audioEnabled;
+      const on = demo.setAudioEnabled(next);
+      audioBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      audioIconOff.hidden = on;
+      audioIconOn.hidden = !on;
+    });
     spawnBtn.addEventListener('click', () => {
       markInteracted();
       if (demo && typeof demo.spawnFromCloud === 'function') {
